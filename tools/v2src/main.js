@@ -15,20 +15,21 @@ const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const ease=t=>t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2;
 
 /* ===== 狀態（開機就會用到，全部宣告在最前面，避免 TDZ：還沒初始化就被讀取） ===== */
+let rollTok=0, rollSkip=false;   // 抽籤動畫：rollTok 換號＝取消；rollSkip＝跳過動畫直接看結果
 let rolling=false, updating=false, lastId=null, curTab="roll", listDir="all", pickedId=null;
 let reachIdx = store.get("wd_reach",1);             // REACHES 的 index
 let dir      = store.get("wd_dir","all");           // all / N / E / S
 let far      = store.get("wd_far",false);           // 不要太近
 let scene    = store.get("wd_scene","");
 let cnty     = store.get("wd_cnty",[]);             // 指定縣市（可多選；有選就不看車程和方向）
-if(!Array.isArray(cnty)) cnty=[];
+cnty=[]; dir="all"; far=false;   // 舊版的「指定縣市／方向／不要太近」已拿掉，開機一律清掉
 const REGIONS=[["北部",["基隆市","台北市","新北市","桃園市","新竹市","新竹縣","宜蘭縣"]],["中部",["苗栗縣","台中市","彰化縣","南投縣","雲林縣"]],
   ["南部",["嘉義市","嘉義縣","台南市","高雄市","屏東縣"]],["東部",["花蓮縣","台東縣"]]];
 let cntyOpen = false;
 let pickingOrigin = false;
 let wxAny = [];   // 天氣題：地點至少要有其中一個標記（空的＝不限）
 let view3 = "home";              // v3 首頁狀態：home（兩扇門）/ ask（幫我決定問答）/ map（地圖模式）
-let mapMode = false;             // 地圖模式：只看距離＋排除條件，不看玩法和講究
+let mapMode = false; let mapFilt = false;   // 地圖模式預設只看距離；mapFilt＝打開「只看符合我條件的」             // 地圖模式：只看距離＋排除條件，不看玩法和講究
 let nameLimit = 90;              // 畫面裡的點少於這個數才標名字（地圖模式放寬）            // 今天想怎麼玩（情境，單選）
 // 情境：一次代表一種玩法，只要有其中一項就算（OR）；細的條件才是「全部都要」（AND）
 const SCENES={
@@ -38,12 +39,12 @@ const SCENES={
   water: {name:"玩水",     sub:"戲水池・海邊",   rsub:"室內玩水",     ic:"water",  any:["水"]},
   sand:  {name:"玩沙",     sub:"沙坑・沙灘",     rsub:"室內沙坑",     ic:"sand",   any:["沙"]},
   train: {name:"看火車",   sub:"火車・小火車",   rsub:"室內也能看",   ic:"train",  any:["車"]},
-  plane: {name:"看飛機",   sub:"機場・觀景台",   rsub:"室內也能看",   ic:"plane",  any:["機"]},
+  plane: {name:"看飛機",   sub:"機場・觀景台",   rsub:"室內也能看",   ic:"plane",  any:["機"], more:true},
   factory:{name:"觀光工廠", sub:"看怎麼做・DIY",  rsub:"室內參觀",     ic:"factory",any:["工"]},
   hands: {name:"動手做",   sub:"採果・DIY",      rsub:"室內 DIY",     ic:"hands",  any:["手"]},
-  spring:{name:"泡腳溫泉", sub:"長輩最愛",       rsub:"有屋頂的",     ic:"spring", any:["泉"]},
+  spring:{name:"泡腳溫泉", sub:"長輩最愛",       rsub:"有屋頂的",     ic:"spring", any:["泉"], more:true},
 };
-let flt  = Object.assign({avoid:false,noresv:false}, store.get("wd_flt",{}));
+let flt  = {}; { const f0=store.get("wd_flt",{}); ["easy","park","food","nurse"].forEach(k=>{ if(f0[k]) flt[k]=true; }); }
 let data = Object.assign({edits:{},added:[],deleted:[]}, store.get("wd_data",{}));
 let hist = store.get("wd_hist",[]);                 // [{id,t,name,min}]
 let splashDoneR; const splashDone=new Promise(r=>{ splashDoneR=r; });
@@ -178,11 +179,9 @@ function reachRange(){
 }
 function passesTags(s){
   if(s.off) return false;
-  if(mapMode) return !(flt.noresv && s.tags.includes("約")) && !(flt.avoid && visitedRecently(s.id));
+  if(mapMode && !mapFilt) return true;
   for(const t of TAGS) if(t.g!=="ex" && flt[t.key] && !s.tags.includes(t.ch)) return false;
-  if(flt.noresv && s.tags.includes("約")) return false;
   if(scene && SCENES[scene] && !SCENES[scene].any.some(ch=>s.tags.includes(ch))) return false;
-  if(flt.avoid && visitedRecently(s.id)) return false;
   return true;
 }
 // 地點在哪個縣市：用 SVG 的 isPointInFill 判斷點在不在縣市形狀裡（結果記起來）
@@ -198,7 +197,7 @@ function countyOf(s){
 }
 function isCandidate(s){
   if(!passesTags(s)) return false;
-  if(!mapMode && wxAny.length && !wxAny.some(c=>s.tags.includes(c))) return false;
+  if((!mapMode||mapFilt) && wxAny.length && !wxAny.some(c=>s.tags.includes(c))) return false;
   if(cnty.length) return cnty.includes(countyOf(s));   // 指定縣市模式：只看縣市
   const {min,max}=reachRange();
   if(s.min>max || s.min<min) return false;
@@ -250,10 +249,7 @@ const Map2=(()=>{
   $("#home").innerHTML=`<g transform="translate(-13,-24)"><path d="M3 12 L13 3 L23 12" fill="#FF8FA3" stroke="${INK}" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/><path d="M6 11v12h14V11" fill="#FFF6E2" stroke="${INK}" stroke-width="2.4" stroke-linejoin="round"/><rect x="11" y="16" width="5" height="7" rx="1.5" fill="#FFD54A" stroke="${INK}" stroke-width="2"/></g><circle r="4" fill="${INK}"/>`;
   $("#pin").innerHTML=`<g class="pinIn"><path d="M0 0 C-3 -8 -12 -14 -12 -24 A12 12 0 0 1 12 -24 C12 -14 3 -8 0 0Z" fill="#FF7A59" stroke="${INK}" stroke-width="2.6" stroke-linejoin="round"/><circle cy="-24" r="4.5" fill="#fff" stroke="${INK}" stroke-width="2"/></g>`;
   $("#mapVan").innerHTML=`<g transform="translate(-27,-38) scale(.5)">${carSvg("happy")}</g>`;
-  // 地圖模式的「圈圈把手」：中心可以拖（模擬人在別的地方），圈上的圓點可以拖大拖小
-  const $rh=document.createElementNS("http://www.w3.org/2000/svg","g"); $rh.id="rHandle"; $rh.style.display="none";
-  $rh.innerHTML=`<circle r="15" fill="#fff" stroke="#FF7A59" stroke-width="3"/><path d="M-6 0h12M-6 0l3-3M-6 0l3 3M6 0l-3-3M6 0l-3 3" stroke="#FF7A59" stroke-width="2.2" fill="none" stroke-linecap="round"/>`;
-  $home.after($rh);
+  // 地圖模式：圓心的小房子可以拖（模擬人在別的地方）；圈的大小只用下面的拉桿調
   const handlesOn=()=>view3==="map" && origin && RC().km>0;
   function placeOrigin(){ ["#maskCirc","#rippleRing"].forEach(q=>{ $(q).setAttribute("cx",HP[0]); $(q).setAttribute("cy",HP[1]); }); $("#home").style.display=origin?"":"none"; }
   placeOrigin();
@@ -289,7 +285,6 @@ const Map2=(()=>{
       $labels.style.opacity=show?"0":"";
     }
     tf($home,HP[0],HP[1],inv);
-    if(handlesOn()){ $rh.style.display=""; tf($rh,HP[0]+ringR,HP[1],inv); } else $rh.style.display="none";
     if($pin.dataset.x) tf($pin,$pin.dataset.x,$pin.dataset.y,inv);
     if($van.dataset.x) $van.setAttribute("transform",`translate(${$van.dataset.x},${$van.dataset.y}) scale(${inv*(+$van.dataset.flip||1)},${inv})`);
     $ring.setAttribute("stroke-width",2.5*inv); $ring.setAttribute("stroke-dasharray",`${7*inv} ${5*inv}`);
@@ -300,6 +295,7 @@ const Map2=(()=>{
   }
 
   // 依「開多遠＋方向」算鏡頭：看得到整個擴散範圍
+  let landBox=null;
   function targetView(){
     if(cnty.length){
       let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;
@@ -311,6 +307,17 @@ const Map2=(()=>{
     const r=R.km*KM; let x=HP[0], y=HP[1];
     if(dir!=="all"){ const d=DIRS[dir], mid=(d.from<d.to? (d.from+d.to)/2 : ((d.from+d.to+360)/2)%360)*D2R; x+=Math.sin(mid)*r*.42; y-=Math.cos(mid)*r*.42; }
     const half=r*1.12+18;
+    if(view3==="map"){
+      // 全螢幕地圖：只框「圈圈裡有陸地的部分」，上面留返回鈕、下面留控制列
+      // 框「圈內的紅點＋出發點」，紅點太少就框整個圈和陸地的交集
+      let x0=HP[0]-30,x1=HP[0]+30,y0=HP[1]-30,y1=HP[1]+30, n=0;
+      candidates().forEach(c=>{ if(c.lat==null) return; const [px,py]=proj(c.lat,c.lng); x0=Math.min(x0,px); x1=Math.max(x1,px); y0=Math.min(y0,py); y1=Math.max(y1,py); n++; });
+      if(n<3){ const L=landBox||(landBox=$("#landStroke").getBBox()); x0=Math.max(x-half,L.x-14); x1=Math.min(x+half,L.x+L.width+14); y0=Math.max(y-half,L.y-14); y1=Math.min(y+half,L.y+L.height+14); }
+      else { const p=Math.max(12,(x1-x0+y1-y0)*.06); x0-=p; x1+=p; y0-=p; y1+=p; }
+      const top=70, bot=205, vh=Math.max(200,ch-top-bot);
+      const k=Math.min(cw/Math.max(40,x1-x0), vh/Math.max(40,y1-y0), 6);
+      return {x:(x0+x1)/2, y:(y0+y1)/2+((bot-top)/2)/k, k, r};
+    }
     const k=Math.min(cw/(2*half), ch/(2*half), 6);
     return {x,y,k,r};
   }
@@ -343,7 +350,7 @@ const Map2=(()=>{
     // 只畫符合條件的點（不符合的灰點拿掉，地圖比較乾淨）
     const all=spots().filter(s=>s.lat!=null && isCandidate(s));
     $("#dots").innerHTML=all.map(s=>{ const [x,y]=proj(s.lat,s.lng);
-      return `<g class="dg" data-id="${esc(s.id)}" data-x="${x}" data-y="${y}"><circle class="dot on" r="5.5" fill="#FF7A59" stroke="#fff" stroke-width="2"/></g>`; }).join("");
+      return `<g class="dg" data-id="${esc(s.id)}" data-x="${x}" data-y="${y}"><circle class="dot on${visitedRecently(s.id)?" seen":""}" r="5.5" fill="#FF7A59" stroke="#fff" stroke-width="2"/></g>`; }).join("");
     // 地點名稱（放大到點夠少時才顯示）
     $("#names").innerHTML=all.map(s=>{ const [x,y]=proj(s.lat,s.lng), nm=s.name.replace(/（.*?）/g,"").replace(/＋.*/,"");
       return `<g class="nm" data-id="${esc(s.id)}" data-x="${x}" data-y="${y}"><text y="15" text-anchor="middle">${esc(nm.length>9?nm.slice(0,8)+"…":nm)}</text></g>`; }).join("");
@@ -359,7 +366,7 @@ const Map2=(()=>{
   function hidePick(){ card.classList.remove("chosen"); $$("#dots .dg.pick,#names .nm.pick").forEach(d=>d.classList.remove("pick")); litCounty(null); $("#pin").style.display="none"; $("#mapVan").style.display="none"; delete $("#pin").dataset.x; delete $("#mapVan").dataset.x; }
   function flash(id,on){ const g=$(`#dots .dg[data-id="${CSS.escape(id)}"] circle`); if(g) g.classList.toggle("flash",on); }
   // 小動畫：數值補間（給圖釘落下、小車開過去用）
-  function tween(ms,fn){ return new Promise(res=>{ const t0=performance.now(); const st=now=>{ const t=Math.min(1,(now-t0)/ms); fn(t); if(t<1) requestAnimationFrame(st); else res(); }; requestAnimationFrame(st); }); }
+  function tween(ms,fn){ return new Promise(res=>{ if(rollSkip){ fn(1); res(); return; } const t0=performance.now(); const st=now=>{ const t=rollSkip?1:Math.min(1,(now-t0)/ms); fn(t); if(t<1) requestAnimationFrame(st); else res(); }; requestAnimationFrame(st); }); }
   async function dropPin(s){
     const [x,y]=proj(s.lat,s.lng), pin=$("#pin"), inn=pin.querySelector(".pinIn");
     pin.dataset.x=x; pin.dataset.y=y; pin.style.display=""; applyView();
@@ -405,8 +412,7 @@ const Map2=(()=>{
     pts.set(e.pointerId,local(e)); moved=false;
     if(pts.size===1 && handlesOn()){
       const p=local(e), sx=(HP[0]-view.x)*view.k+cw/2, sy=(HP[1]-view.y)*view.k+ch/2;
-      const hx=(HP[0]+ringR-view.x)*view.k+cw/2;
-      const mode = Math.hypot(p[0]-hx,p[1]-sy)<32 ? "radius" : Math.hypot(p[0]-sx,p[1]-sy)<34 ? "center" : null;
+      const mode = Math.hypot(p[0]-sx,p[1]-sy)<34 ? "center" : null;
       if(mode){ cancelAnimationFrame(raf); g0={mode}; moved=true; try{ svg.setPointerCapture(e.pointerId); }catch(_){} Snd.play("tick"); return; }
     }
     if(pts.size===2 && !card.classList.contains("big")){ setBig(true); showHint(); }   // 小地圖上兩指一張開 → 直接變大地圖
@@ -518,177 +524,73 @@ const Map2=(()=>{
   return {zoomBy,showHint,choose,refresh,animateTo,paintDots,hidePick,flash,dropPin,drive,size,waitTap,cancelTap,setBig,snap,litCounty,countyCenter,hideInfo};
 })();
 
-/* ===== 控制面板 ===== */
-function renderReach(){
-  $("#reachSeg").style.gridTemplateColumns=`repeat(${REACHES.length},1fr)`;
-  $("#reachSeg").innerHTML=REACHES.map((r,i)=>`<button data-i="${i}" class="${reachIdx===i?"on":""}">${r.big}<small>${r.sm}</small></button>`).join("");
-  $$("#reachSeg button").forEach(b=>b.onclick=()=>{ if(rolling) return; reachIdx=+b.dataset.i; reachM=REACHES[reachIdx].m; store.set("wd_reach",reachIdx); leaveCnty(); Snd.play("pop"); Map2.hidePick(); renderHome(); });
-  $("#reachTag").innerHTML= cnty.length ? `指定：<b>${cnty.length>2?cnty.slice(0,2).join("、")+` 等 ${cnty.length} 個`:cnty.join("、")}</b>` : `可以開到：<b>${RC().name}</b>`;
-  $(".panel").classList.toggle("cntyMode",!!cnty.length);
-}
-function renderDir(){
-  const arrow=d=>d==="all"?ui("compass",15):`<svg class="ic" width="15" height="15" viewBox="0 0 24 24"><g transform="rotate(${({N:0,E:100,S:200,W:290})[d]} 12 12)"><path d="M12 3 L18 12 H14 V21 H10 V12 H6 Z" fill="#FF7A59" stroke="${INK}" stroke-width="2" stroke-linejoin="round"/></g></svg>`;
-  $("#dirSeg").innerHTML=Object.entries(DIRS).map(([k,d])=>`<button data-d="${k}" class="${dir===k?"on":""}">${arrow(k)}${d.name}</button>`).join("");
-  $$("#dirSeg button").forEach(b=>b.onclick=()=>{ if(rolling) return; dir=b.dataset.d; store.set("wd_dir",dir); leaveCnty(); Snd.play("pop"); Map2.hidePick(); renderHome(); });
-}
+/* 名單、地圖小卡共用：地點的標記小圖示 */
 function tagIcons(s,sz,max=4){ const t=TAGS.filter(x=>s.tags.includes(x.ch)); return t.slice(0,max).map(x=>ui(x.ic,sz)).join("")+(t.length>max?`<b class="more">+${t.length-max}</b>`:""); }
-const CK=on=>`<span class="ck">${on?`<svg width="10" height="10" viewBox="0 0 12 12"><path d="M2 6.3l2.6 2.6L10 3.4" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`:""}</span>`;
-// 細節條件的完整清單（[key, icon, 名稱]）
-const EXTRA=()=>[
-  ["adult","大人在意（全部都要有）",TAGS.filter(t=>t.g==="adult").map(t=>[t.key,t.ic,t.label])],
-  ["kid","更細的玩法（全部都要有）",TAGS.filter(t=>t.g==="kid").map(t=>[t.key,t.ic,t.label])],
-  ["ex","排除",[["noresv","calendar","不要需預約的"],["avoid","clock","避開 30 天內去過"],["far","car",`不要太近（${reachRange().min||15} 分鐘以上）`]]],
-];
-const isOn=k=>k==="far"?far:!!flt[k];
-function toggleCond(k){ if(k==="far"){ far=!far; store.set("wd_far",far); } else { flt[k]=!flt[k]; store.set("wd_flt",flt); } Snd.play("toggle",isOn(k)); Map2.hidePick(); }
-function countWith(fn){ const s0=scene; const r=fn(); scene=s0; return r; }
-function leaveCnty(){ if(cnty.length){ cnty=[]; store.set("wd_cnty",cnty); toast("改回用車程挑"); } }
-function renderCnty(){
-  const n=cnty.length;
-  $("#cntyBtn").innerHTML=`${ui("pin",17)}<span>指定縣市</span><b>${n?(n>2?cnty.slice(0,2).join("、")+` 等 ${n} 個`:cnty.join("、")):"不指定"}</b><span class="arr">${cntyOpen?"▲":"▼"}</span>`;
-  $("#cntyBtn").classList.toggle("on",!!n);
-  $("#cntyBox").hidden=!cntyOpen;
-  if(!cntyOpen) return;
-  const cnt={}; spots().forEach(s=>{ if(s.lat!=null && passesTags(s)){ const c=countyOf(s); cnt[c]=(cnt[c]||0)+1; } });
-  $("#cntyBox").innerHTML=REGIONS.map(([r,list])=>`<div class="cRow"><span class="cReg">${r}</span><div class="cList">${
-    list.map(c=>`<button class="cChip ${cnty.includes(c)?"on":""} ${cnt[c]?"":"zero"}" data-c="${c}">${/^(新竹|嘉義)/.test(c)?c:c.replace(/[縣市]$/,"")}<i>${cnt[c]||0}</i></button>`).join("")}</div></div>`).join("")
-    +`<div class="cFoot"><span>可以多選；選了就不看車程和方向</span>${n?`<button class="cClr" id="cClr">清除</button>`:""}</div>`;
-  $$("#cntyBox .cChip").forEach(b=>b.onclick=()=>{ if(rolling) return; const c=b.dataset.c; cnty=cnty.includes(c)?cnty.filter(x=>x!==c):[...cnty,c]; store.set("wd_cnty",cnty); Snd.play("toggle",cnty.includes(c)); Map2.hidePick(); renderHome(); });
-  if($("#cClr")) $("#cClr").onclick=()=>{ cnty=[]; store.set("wd_cnty",cnty); Snd.play("pop"); Map2.hidePick(); renderHome(); };
-}
-function renderScenes(){
-  const n=k=>countWith(()=>{ scene=k; return candidates().length; });
-  $("#scenes").innerHTML=Object.entries(SCENES).map(([k,s])=>{ const c=n(k); return `<button class="scene ${scene===k?"on":""} ${c?"":"zero"}" data-s="${k}">
-      <span class="si">${ui(s.ic,30)}</span><b>${s.name}</b><small>${s.sub}</small><i>${c}</i></button>`; }).join("");
-  $$("#scenes .scene").forEach(b=>b.onclick=()=>{ if(rolling) return; const k=b.dataset.s; scene = scene===k ? "" : k; store.set("wd_scene",scene); Snd.play("toggle",!!scene); Map2.hidePick(); renderHome(false); });
-}
-function renderChips(){
-  const on=EXTRA().flatMap(g=>g[2]).filter(([k])=>isOn(k));
-  $("#chips").innerHTML=(on.length
-      ? `<div class="sumTags">${on.map(([k,ic,l])=>`<button class="sumTag" data-k="${k}">${ui(ic,15)}${l.replace(/（.*?）/,"")}<span class="x">×</span></button>`).join("")}</div>`
-      : `<div class="sumNone">沒有特別要求</div>`)
-    +`<button class="addCond" id="addCond">${ui("plusc",16)}${on.length?"調整條件":"加條件"}<small>停車、哺乳室、樹蔭…</small></button>`;
-  $$("#chips .sumTag").forEach(b=>b.onclick=()=>{ if(rolling) return; toggleCond(b.dataset.k); renderHome(false); });
-  $("#addCond").onclick=()=>{ if(rolling) return; Snd.play("pop"); showConds(); };
-}
-function showConds(){
-  const paint=()=>{
-    $("#condBody").innerHTML=EXTRA().map(([g,title,list])=>`<div class="chipGrp"><div class="chipTitle">${title}</div><div class="tags">${
-      list.map(([k,ic,l])=>`<button class="ltag ${isOn(k)?"on":""}" data-k="${k}">${CK(isOn(k))}${ui(ic,17)}${l}</button>`).join("")}</div></div>`).join("");
-    $$("#condBody .ltag").forEach(b=>b.onclick=()=>{ toggleCond(b.dataset.k); paint(); renderHome(false); });
-    const n=candidates().length;
-    $("#condDone").innerHTML=n?`好了，有 ${n} 個地點`:`沒有符合的地點，拿掉一些試試`;
-    $("#condClr").style.visibility=EXTRA().flatMap(g=>g[2]).some(([k])=>isOn(k))?"visible":"hidden";
-  };
-  openSheet(`<div class="sheetBody form condSheet"><h2>講究一下</h2><div class="note2">勾越多，選擇越少；不確定就先不要勾</div>
-    <div id="condBody"></div>
-    <div class="condFoot"><button class="btn" id="condClr">全部清掉</button><button class="btn yellow" id="condDone"></button></div></div>`);
-  paint();
-  $("#condDone").onclick=closeSheet;
-  $("#condClr").onclick=()=>{ EXTRA().flatMap(g=>g[2]).forEach(([k])=>{ if(k==="far") far=false; else flt[k]=false; }); store.set("wd_far",far); store.set("wd_flt",flt); Snd.play("pop"); paint(); renderHome(false); };
-}
-let poolOpen=false;
-function renderPool(){
-  const list=candidates().sort((a,b)=>a.min-b.min||a.name.localeCompare(b.name,"zh-Hant"));
-  $("#poolInfo").innerHTML=`<b>${list.length}</b><small>個地點 ${poolOpen?"▲":"▼"}</small>`;
-  $("#poolInfo").setAttribute("aria-label",`符合條件的地點有 ${list.length} 個，${poolOpen?"收起":"看清單"}`);
-  $("#poolList").hidden=!poolOpen;
-  if(!poolOpen) return;
-  $("#poolList").innerHTML = list.length ? list.map(s=>{ const b=bucketOf(s.min); return `<button class="pl" data-id="${esc(s.id)}">
-      <span class="m" style="background:${b.c}">${s.min}<small>分</small></span>
-      <span class="tx"><b>${esc(s.name)}</b><small>${esc(s.area)}・${s.min<=20?"附近":dirName(dirOf(s))}</small></span>
-      <span class="tg">${tagIcons(s,16)}</span></button>`; }).join("")
-    : `<div class="empty" style="padding:14px">沒有符合的地點，開遠一點或拿掉一些條件試試</div>`;
-  $$("#poolList .pl").forEach(r=>r.onclick=()=>{ const s=spots().find(x=>x.id===r.dataset.id); if(s){ Snd.play("pop"); showResult(s); } });
-}
-$("#poolInfo").onclick=()=>{ poolOpen=!poolOpen; Snd.play("pop"); renderPool(); if(poolOpen) setTimeout(()=>$("#poolList").scrollIntoView({behavior:"smooth",block:"end"}),60); };
-function renderHome(moveCam=true){ if(view3==="map" && typeof renderMapBar==="function") renderMapBar(); renderReach(); renderDir(); renderCnty(); renderScenes(); renderChips(); renderPool(); moveCam?Map2.refresh(true):Map2.paintDots(); }
-function renderAll(){ renderHome(false); if(curTab==="list") renderList(); if(curTab==="trail") renderTrail(); }
-
+function renderHome(moveCam=true){ if(view3==="map") renderMapBar(); moveCam?Map2.refresh(true):Map2.paintDots(); }
+function renderAll(){ renderHome(false); if(view3==="home") renderHome3(); if(curTab==="list") renderList(); }
 
 /* ===== 設定出發點 ===== */
 function setOrigin(o,msg){
   origin=o; store.set("wd_origin",o); setHP(); Map2.hidePick(); renderHome(); renderOriginTag();
   if(msg){ toast(msg); Snd.play("tada"); }
 }
-function renderOriginTag(){ if(typeof renderHome3==="function" && view3==="home") renderHome3(); $("#fromTag").innerHTML=ui("pin",16)+originName()+`<span class="chg">${origin?"更改":"點我設定"}</span>`; $("#mapCard").classList.toggle("noOrigin",!origin); }
+function renderOriginTag(){ if(typeof renderHome3==="function" && view3==="home") renderHome3(); $("#mapCard").classList.toggle("noOrigin",!origin); }
 function locate(){
-  if(!navigator.geolocation){ toast("這支手機不能定位，改用地圖點選吧"); return; }
+  if(!navigator.geolocation){ toast("這支手機不能定位"); return; }
   toast("定位中…");
   navigator.geolocation.getCurrentPosition(p=>{
     const lat=p.coords.latitude, lng=p.coords.longitude;
-    if(lat<21.8||lat>25.4||lng<119.9||lng>122.1){ toast("你好像不在台灣本島，改用地圖點選吧"); return; }
+    if(lat<21.8||lat>25.4||lng<119.9||lng>122.1){ toast("你好像不在台灣本島"); return; }
     setOrigin({lat,lng,kind:"gps",label:nearestCity(lat,lng)+"附近"},`出發點：目前位置（${nearestCity(lat,lng)}附近）`);
-  },err=>{ toast(err.code===1?"沒有定位權限，可以到設定打開，或改用地圖點選":"定位失敗，改用地圖點選吧"); },{enableHighAccuracy:false,timeout:12000,maximumAge:300000});
+  },err=>{ toast(err.code===1?"沒有定位權限，可以到手機的設定打開":"定位失敗，等一下再試試"); },{enableHighAccuracy:false,timeout:12000,maximumAge:300000});
 }
 function showOrigin(){
   const near=origin?`${nearestCity(origin.lat,origin.lng)}附近`:"";
   openSheet(`<div class="sheetBody form">
     <h2>從哪裡出發？</h2>
-    <div class="note2" style="font-size:14px;line-height:1.6">${origin?`現在：${originName()}（${near}）`:"先設定出發點，地圖才知道要從哪裡擴散。"}<br>位置只存在這支手機裡，不會傳到任何地方。</div>
+    <div class="note2" style="font-size:14px;line-height:1.6">${origin?`現在：${originName()}（${near}）`:"還沒設定，先用新豐當出發點。"}<br>位置只存在這支手機裡，不會傳到任何地方。</div>
     <div style="display:grid;gap:10px;margin-top:12px">
       <button class="btn yellow" id="oGps">${ui("pin",20)}用我現在的位置</button>
-      <button class="btn" id="oMap">${ui("map",20)}在地圖上點一下</button>
-      ${homeSpot?`<button class="btn green" id="oHome">${ui("home",20)}從家出發（${nearestCity(homeSpot.lat,homeSpot.lng)}附近）</button>`:""}
+      ${homeSpot?`<button class="btn" id="oHome">${ui("home",20)}從家出發（${nearestCity(homeSpot.lat,homeSpot.lng)}附近）</button>`:""}
       ${origin && origin.kind!=="home"?`<button class="btn" id="oSave">${ui("home",20)}把現在的出發點存成「家」</button>`:""}
     </div>
+    <div class="note2" style="margin-top:12px">想看別的地方出發？在「看地圖自己挑」拖圓心的小房子就可以。</div>
   </div>`);
   $("#oGps").onclick=()=>{ closeSheet(); locate(); };
-  $("#oMap").onclick=()=>{ closeSheet();
-    // 開全螢幕地圖讓你點；點完存成出發點，回首頁
-    mapMode=true; scene=""; dir="all"; cnty=[]; far=false; setView("map"); pickingOrigin=true; document.body.classList.add("tapOrigin");
-    toast("在地圖上點一下你要出發的地方");
-    setTimeout(()=>Map2.waitTap((lat,lng)=>{
-      if(lat<21.8||lat>25.4||lng<119.9||lng>122.1){ toast("請點台灣本島上的地方"); return; }
-      pickingOrigin=false; document.body.classList.remove("tapOrigin");
-      setOrigin({lat,lng,kind:"map",label:nearestCity(lat,lng)+"附近"},`出發點：${nearestCity(lat,lng)}附近`);
-      setTimeout(()=>setView("home"),700);
-    }),350); };
   if($("#oHome")) $("#oHome").onclick=()=>{ closeSheet(); setOrigin({...homeSpot,kind:"home"},"從家出發！"); };
   if($("#oSave")) $("#oSave").onclick=()=>{ homeSpot={lat:origin.lat,lng:origin.lng}; store.set("wd_home",homeSpot); origin={...origin,kind:"home"}; store.set("wd_origin",origin); renderOriginTag(); closeSheet(); toast("存好了，之後可以直接「從家出發」"); Snd.play("tada"); };
 }
-$("#fromTag").onclick=()=>{ Snd.play("pop"); showOrigin(); };
-
-/* 隨機決定開多遠：在幾個距離之間跳來跳去，最後停在一個（取代原本的骰子） */
-async function randomReach(){
-  if(rolling) return;
-  if(!origin){ Snd.play("pop"); showOrigin(); return; } rolling=true; Map2.hidePick();
-  $("#rndBtn").classList.add("spin"); Van.say("這次開多遠呢～",1200);
-  let i=reachIdx, final=Math.floor(Math.random()*REACHES.length);
-  const steps=7+Math.floor(Math.random()*3);
-  for(let k=0;k<steps;k++){
-    i = k===steps-1 ? final : (i+1+Math.floor(Math.random()*(REACHES.length-1)))%REACHES.length;
-    reachIdx=i; reachM=REACHES[reachIdx].m; renderReach(); Map2.refresh(false); Snd.play("blip",k%6);
-    $("#rndDie").innerHTML=dieSvg(1+Math.floor(Math.random()*6));
-    await sleep(60+k*k*4);
-  }
-  store.set("wd_reach",reachIdx); $("#rndBtn").classList.remove("spin"); $("#rndDie").innerHTML=dieSvg(Math.min(6,reachIdx+1));
-  renderHome(); Snd.play("tada"); Van.say(`這次：${RC().name}！`,1600);
-  rolling=false;
-}
-$("#rndBtn").onclick=randomReach;
 
 /* 幫我挑一個：候選地點輪流閃 → 停在一個 → 圖釘落下 → 小車開過去 → 明信片 */
+const reduceMotion=()=>{ try{ return matchMedia("(prefers-reduced-motion: reduce)").matches; }catch(e){ return false; } };
+// 抽籤中：「抽一個」變「跳過」；按返回＝取消
+function setRolling(on){ rolling=on; document.body.classList.toggle("rolling",on); if(typeof renderMapBar==="function" && view3==="map") renderMapBar(); }
+function cancelRoll(){ if(!rolling) return; rollTok++; rollSkip=false; setRolling(false);
+  $$("#dots circle.flash").forEach(c=>c.classList.remove("flash")); $("#mapCard").classList.remove("picking"); Map2.hidePick(); }
 async function pick(){
   if(rolling) return;
   if(!origin && !cnty.length){ Snd.play("pop"); showOrigin(); return; }
   const pool=candidates();
-  if(!pool.length){ Snd.play("oops"); toast("沒有符合條件的地點，開遠一點或拿掉一些條件試試"); $("#goBtn").animate([{transform:"translateX(0)"},{transform:"translateX(-9px)"},{transform:"translateX(9px)"},{transform:"none"}],{duration:300}); return; }
+  if(!pool.length){ Snd.play("oops"); toast("沒有符合條件的地點，開遠一點或拿掉一些條件試試"); return; }
   let p2=pool.length>1?pool.filter(s=>s.id!==lastId):pool;
-  // 加權抽：符合「誰去」偏好的地點，每符合一項多一份機會
-  const wts=p2.map(s=>1+2*whoPref.filter(ch=>s.tags.includes(ch)).length), tot=wts.reduce((a,b)=>a+b,0);
+  // 先決定抽中哪個（動畫只是演出來的）；30 天內去過的比較少抽到
+  const wts=p2.map(s=>visitedRecently(s.id)?.25:1), tot=wts.reduce((a,b)=>a+b,0);
   let r=Math.random()*tot, wi=0; while(wi<p2.length-1 && (r-=wts[wi])>0) wi++;
   const spot=p2[wi]; lastId=spot.id;
-  rolling=true; $("#goBtn").disabled=true; Map2.hidePick();
+  const tok=++rollTok; rollSkip=reduceMotion();
+  setRolling(true); Map2.hidePick();
   window.scrollTo({top:0,behavior:"smooth"});
   Map2.hideInfo(); await Map2.setBig(true); Map2.animateTo(400);
+  if(tok!==rollTok) return;
   Van.say("我找找看…",1400);
   const onMap=pool.filter(s=>s.lat!=null);
   $("#mapCard").classList.add("picking");
-  // 抽籤動畫：以「點」為單位 —— 符合條件的紅點隨機一顆顆閃，一開始很多顆一起閃、越來越慢、越來越少，最後停在抽中的那顆
+  // 抽籤動畫：以「點」為單位 —— 紅點隨機一顆顆閃，越來越慢、越來越少，最後停在抽中的那顆；隨時可以跳過或返回
   if(onMap.length>1 && spot.lat!=null){
     const steps=Math.min(28,Math.max(12,onMap.length)); let prev=[];
     for(let k=0;k<=steps;k++){
+      if(tok!==rollTok){ prev.forEach(id=>Map2.flash(id,false)); return; }
+      if(rollSkip) break;
       prev.forEach(id=>Map2.flash(id,false));
       const last=k===steps, n=last?1:Math.max(1,Math.round(5*(1-k/steps)));
       const pk=last?[spot]:Array.from({length:n},()=>onMap[Math.floor(Math.random()*onMap.length)]);
@@ -697,18 +599,21 @@ async function pick(){
       await sleep(last?260:55+Math.pow(k/steps,2.3)*260);
     }
     prev.forEach(id=>Map2.flash(id,false));
-    await sleep(80);
+    if(!rollSkip) await sleep(80);
   }
   $("#mapCard").classList.remove("picking");
-  await goTo(spot);
+  if(tok!==rollTok) return;
+  await goTo(spot,tok);
 }
-// 挑中（不管是抽的還是自己在地圖上點的）之後：只留那個點 → 圖釘 → 小車開過去、鏡頭拉近 → 明信片
-async function goTo(spot){
-  rolling=true; $("#goBtn").disabled=true; lastId=spot.id;
-  if(spot.lat!=null){ Map2.choose(spot.id); Snd.play("pop"); await Map2.dropPin(spot); Snd.play("beep"); await Map2.drive(spot); }
+// 挑中（不管是抽的還是自己在地圖上點的）之後：只留那個點 → 圖釘 → 鏡頭拉近 → 明信片
+async function goTo(spot,tok){
+  if(tok==null){ tok=++rollTok; rollSkip=reduceMotion(); }
+  setRolling(true); lastId=spot.id;
+  if(spot.lat!=null){ Map2.choose(spot.id); if(!rollSkip) Snd.play("pop"); await Map2.dropPin(spot); if(tok!==rollTok) return; if(!rollSkip) Snd.play("beep"); await Map2.drive(spot); if(tok!==rollTok) return; }
   Snd.play("tada"); Van.say(`去${spot.name.replace(/（.*?）/,"").slice(0,8)}！`,1800);
-  await sleep(150);
-  rolling=false; $("#goBtn").disabled=false;
+  if(!rollSkip) await sleep(150);
+  if(tok!==rollTok) return;
+  rollSkip=false; setRolling(false);
   if(sheetOpen()) toast(`挑到：${spot.name}`); else showResult(spot);
 }
 // 自己在地圖上點選
@@ -717,12 +622,7 @@ async function pickManual(s){
   Map2.hideInfo(); Map2.hidePick(); Van.say("就決定是你了！",1400);
   await goTo(s);
 }
-$("#goBtn").onclick=pick;
-$("#cntyBtn").onclick=()=>{ if(rolling) return; cntyOpen=!cntyOpen; Snd.play("pop"); renderCnty(); };
-$("#zoomBtn").innerHTML=ui("expand",18);
-$("#zoomBtn").onclick=e=>{ e.stopPropagation(); if(rolling) return; Snd.play("pop"); Map2.setBig(!$("#mapCard").classList.contains("big")); };
-// 回頭改條件時，地圖自動縮回小的，把畫面讓給條件
-$(".panel").addEventListener("click",e=>{ if(!rolling && e.target.closest("button")) Map2.setBig(false); });
+
 
 /*__SHEET__*/
 
@@ -766,7 +666,7 @@ function showResult(s,opt={}){
   const b=bucketOf(s.min), lv=lastVisit(s.id), d=dirOf(s);
   openSheet(`<div class="pc">
     <div class="view">${viewSvg(s,b)}
-      <div class="stamp"><div class="si" style="background:${b.c}"><span style="font-size:20px;line-height:1">${s.min}</span><span>分鐘</span></div></div>
+      <div class="stamp"><div class="si" style="background:${b.c}"><span style="font-size:20px;line-height:1">${s.min}</span><span>分</span></div></div>
       ${postmark()}
     </div>
     <div class="sheetBody">
@@ -780,10 +680,14 @@ function showResult(s,opt={}){
       ${lv?`<div class="last">${ui("clock",14)} 上次去：${fmtDate(lv)}</div>`:""}
       <div class="acts">
         <a class="btn yellow wide big3" id="goNav" href="${mapUrl(s)}" target="_blank" rel="noopener">${ui("nav",26)}導航出發</a>
-        ${opt.fromList?"":`<button class="btn wide big3" id="againBtn">${ui("again",24)}換一個</button>`}
+        <button class="btn wide big3" id="planBtn">${ui("clock",24)}排成行程・傳給家人</button>
+        ${opt.fromList||opt.fromMood?"":`<button class="btn wide" id="againBtn">${ui("again",20)}換一個</button>`}
       </div>
-      <button class="linkBtn" id="editFromRes">${ui("note",16)}編輯這個地點（改名字、車程、標記）</button>
-      <div class="est">車程是估計值，出發前看一下導航喔</div>
+      <div class="est">車程是估計值，出發前看一下導航喔<button class="moreBtn" id="moreRes" aria-label="更多">⋯</button></div>
+      <div class="moreMenu" id="moreMenu" hidden>
+        <button id="editFromRes">${ui("pen",16)}編輯這個地點</button>
+        ${opt.fromList||opt.fromMood?"":`<button id="condFromRes">${ui("check",16)}改條件再抽</button>`}
+      </div>
     </div></div>`);
   // 按「導航出發」＝決定去了：自動記到足跡，同時打開 Google 地圖
   $("#goNav").onclick=()=>{
@@ -791,8 +695,11 @@ function showResult(s,opt={}){
     Snd.play("cheer"); confetti(); toast("出發囉！足跡記下來了");
     setTimeout(()=>{ closeSheet(); renderAll(); },900);
   };
+  $("#planBtn").onclick=()=>{ Snd.play("pop"); showPlan(s); };
   if($("#againBtn")) $("#againBtn").onclick=()=>{ closeSheet(); setTimeout(pick,250); };
+  $("#moreRes").onclick=()=>{ Snd.play("pop"); const m=$("#moreMenu"); m.hidden=!m.hidden; if(!m.hidden) setTimeout(()=>m.scrollIntoView({behavior:"smooth",block:"nearest"}),30); };
   $("#editFromRes").onclick=()=>{ Snd.play("pop"); editSpot(s.id); };
+  if($("#condFromRes")) $("#condFromRes").onclick=()=>{ Snd.play("pop"); closeSheet(); setTimeout(openAsk,200); };
 }
 
 /*__CONFETTI__*/
@@ -826,35 +733,27 @@ function renderList(){
 }
 $("#q").addEventListener("input",()=>renderList());
 
-/* ===== 足跡頁 ===== */
-function armBtn(el,label,fn){ let armed=false,t=0; el.onclick=()=>{ if(!armed){ armed=true; Snd.play("oops"); el.querySelector(".r").textContent=label; clearTimeout(t); t=setTimeout(()=>{ armed=false; renderTrail(); },3500); return; } fn(); }; }
-function renderTrail(){
-  $("#trailTitle").innerHTML=`${ui("foot",28)}出遊足跡`;
-  const ids=new Set(hist.map(h=>h.id)), yr=new Date().getFullYear();
-  const thisYear=hist.filter(h=>new Date(h.t).getFullYear()===yr).length;
-  $("#stats").innerHTML=`<div class="stat"><b>${thisYear}</b><small>${yr} 年出門次數</small></div><div class="stat"><b>${ids.size}</b><small>去過的地方</small></div>`;
-  const all=spots(), byId=Object.fromEntries(all.map(s=>[s.id,s]));
-  const recent=[...hist].sort((a,b)=>b.t-a.t).slice(0,40);
-  $("#trail").innerHTML = recent.length ? recent.map(h=>{
-    const s=byId[h.id], name=s?s.name:(h.name||"（已刪除的地點）"), min=s?s.min:(h.min||0), b=bucketOf(min||1);
-    return `<div class="stop" style="--c:${b.c}"><div class="d">${fmtDate(h.t)}・約 ${min} 分鐘</div><div class="n">${esc(name)}</div></div>`;
-  }).join("") : `<div class="empty" style="margin-left:-26px">${ui("car",40)}<br>還沒有足跡<br>挑到喜歡的地點，按「就去這！」就會記在這裡</div>`;
-  $("#settings").innerHTML=`
-    <button class="set" id="sBgm">${ui("note",20)}背景音樂<span class="r">${Snd.bgmOn?"開":"關"}</span></button>
-    <button class="set" id="sSfx">${ui("speaker",20)}音效<span class="r">${Snd.sfxOn?"開":"關"}</span></button>
+/* ===== 設定（原本足跡頁的設定，收成一個彈出視窗；去過的紀錄照樣保留給「最近沒去過」用） ===== */
+function armBtn(el,label,fn){ let armed=false,t=0; const r=el.querySelector(".r"), r0=r.textContent; el.onclick=()=>{ if(!armed){ armed=true; Snd.play("oops"); r.textContent=label; clearTimeout(t); t=setTimeout(()=>{ armed=false; r.textContent=r0; },3500); return; } fn(); }; }
+function showSettings(){
+  const on=v=>v?"開":"關";
+  openSheet(`<div class="sheetBody form"><h2>設定</h2>
+    <div class="settings">
+    <button class="set" id="sBgm">${ui("note",20)}背景音樂<span class="r">${on(Snd.bgmOn)}</span></button>
+    <button class="set" id="sSfx">${ui("speaker",20)}音效<span class="r">${on(Snd.sfxOn)}</span></button>
     <button class="set" id="sLog">${ui("spark",20)}改版紀錄<span class="r">v${APP_VERSION}</span></button>
     <button class="set" id="sExport">${ui("box",20)}匯出資料<span class="r">換手機、換網址用</span></button>
     <button class="set" id="sImport">${ui("boxIn",20)}匯入資料<span class="r">貼上匯出的代碼</span></button>
     <button class="set" id="sReset">${ui("reset",20)}還原內建名單<span class="r">自己新增的會保留</span></button>
-    <button class="set danger" id="sClear">${ui("trash",20)}清除足跡<span class="r">${hist.length} 筆</span></button>`;
-  $("#sBgm").onclick=()=>setBgm(!Snd.bgmOn);
-  $("#sSfx").onclick=()=>setSfx(!Snd.sfxOn);
+    <button class="set danger" id="sClear">${ui("trash",20)}清除去過的紀錄<span class="r">${hist.length} 筆</span></button>
+    </div></div>`);
+  $("#sBgm").onclick=()=>{ setBgm(!Snd.bgmOn); $("#sBgm .r").textContent=on(Snd.bgmOn); };
+  $("#sSfx").onclick=()=>{ setSfx(!Snd.sfxOn); $("#sSfx .r").textContent=on(Snd.sfxOn); };
   $("#sLog").onclick=()=>{ Snd.play("pop"); showLog(); };
   $("#sExport").onclick=()=>{ Snd.play("pop"); showExport(); };
   $("#sImport").onclick=()=>{ Snd.play("pop"); showImport(); };
-  armBtn($("#sReset"),"再按一次確認還原",()=>{ data.edits={}; data.deleted=[]; saveData(); toast("內建名單已還原"); Snd.play("tada"); renderAll(); });
-  armBtn($("#sClear"),"再按一次確認清除",()=>{ hist=[]; store.set("wd_hist",hist); toast("足跡清掉了"); renderAll(); });
-  $("#footCount").textContent=`口袋名單 ${all.length} 個地點`;
+  armBtn($("#sReset"),"再按一次確認還原",()=>{ data.edits={}; data.deleted=[]; saveData(); toast("內建名單已還原"); Snd.play("tada"); closeSheet(); renderAll(); });
+  armBtn($("#sClear"),"再按一次確認清除",()=>{ hist=[]; store.set("wd_hist",hist); toast("去過的紀錄清掉了"); closeSheet(); renderAll(); });
 }
 
 /* ===== 新增／編輯地點 ===== */
@@ -914,18 +813,15 @@ function editSpot(id){
 }
 $("#addBtn").onclick=()=>{ Snd.play("pop"); editSpot(null); };
 
-/* ===== 底部導覽列 ===== */
+/* ===== 換頁：首頁 ↔ 地點名單 ===== */
 function setTab(t){
   curTab=t;
-  $$("#nav button").forEach(b=>b.classList.toggle("on",b.dataset.tab===t));
-  $("#tabRoll").hidden=t!=="roll"; $("#tabList").hidden=t!=="list"; $("#tabTrail").hidden=t!=="trail";
-  if(t==="list") renderList(); if(t==="trail") renderTrail(); if(t==="roll") Map2.refresh(false);
+  $("#tabRoll").hidden=t!=="roll"; $("#tabList").hidden=t!=="list";
+  if(t==="list") renderList(); if(t==="roll") Map2.refresh(false);
   window.scrollTo(0,0);
 }
 $("#hList").onclick=()=>{ Snd.play("pop"); setTab("list"); };
-$("#hTrail").onclick=()=>{ Snd.play("pop"); setTab("trail"); };
 $$(".pgBack").forEach(b=>b.onclick=()=>{ Snd.play("pop"); setTab("roll"); setView("home"); });
-$$("#nav button").forEach(b=>b.onclick=()=>{ if(curTab===b.dataset.tab) return; Snd.play("pop"); setTab(b.dataset.tab); });
 
 /*__VERSION__*/
 /*__UPDATE__*/
@@ -949,18 +845,18 @@ const DIST=[
 ];
 let ask={step:0, wx:"sun", scene:"", fl:[], mins:60};
 /* 第三頁「講究一下」：可複選，選了就是硬條件 */
+// 三方討論後精簡：「不用預約」（要預約的只有 12 個）、「免門票」（一半都免費）改成明信片上的小標；
+// 「有樹蔭」併進天氣「很熱」；「最近沒去過」不當條件，去過的點自動變淡、比較少抽到
 const PICKY=[
   {k:"easy",  name:"推車長輩好走", ic:"stroller"},
   {k:"park",  name:"好停車",       ic:"parking"},
-  {k:"free",  name:"免門票",       ic:"ticket"},
   {k:"food",  name:"附近有得吃",   ic:"bowl"},
-  {k:"nurse", name:"哺乳室・尿布台",ic:"bottle"},
-  {k:"shade", name:"有樹蔭",       ic:"tree", noRain:true},
-  {k:"noresv",name:"不用預約",     ic:"calendar"},
-  {k:"avoid", name:"最近沒去過",   ic:"clock"},
+  {k:"nurse", name:"換尿布・哺乳室",ic:"bottle"},
 ];
+const PICKY_K=PICKY.map(p=>p.k);
 const flOf=fl=>Object.fromEntries((fl||[]).map(k=>[k,true]));
 let last3=store.get("wd_last3",null);
+if(last3 && last3.fl) last3.fl=last3.fl.filter(k=>PICKY_K.includes(k));
 if(last3 && (last3.mins==null || !last3.wx)) last3=null;
 if(last3 && last3.scene && !SCENES[last3.scene]) last3.scene="";   // 舊版（誰去／刻度）紀錄不相容，直接忽略
 
@@ -970,18 +866,15 @@ function setView(v){
   if(v==="map"){ if(!origin){ origin={lat:REF.lat,lng:REF.lng,kind:"map",label:"拉的圈圈",temp:true}; setHP(); } if(!reachM){ reachM=90; store.set("wd_reachM",reachM); } }
   view3=v;
   $("#tabRoll").dataset.view=v;
-  $("#homeView").hidden=v!=="home"; $("#askView").hidden=v!=="ask"; $("#mapBar").hidden=v!=="map";
+  $("#homeView").hidden=v!=="home"; $("#askView").hidden=v!=="ask"; $("#moodView").hidden=v!=="mood"; $("#mapBar").hidden=v!=="map";
   $("#mapCard").hidden=v!=="map"; $("#mapBackF").hidden=v!=="map"; $("#zoomPM").hidden=v!=="map";
   document.body.classList.toggle("mapFull", v==="map");   // 地圖模式：整個畫面都是地圖（另一個頁面，不是彈出視窗）
   requestAnimationFrame(()=>window.dispatchEvent(new Event("resize")));
-  nameLimit = v==="map" ? 400 : 90;
+  nameLimit = v==="map" ? 36 : 90;   // 地圖上點太多時只留紅點，放大到附近才標名字
   window.scrollTo(0,0);
   if(v==="home") renderHome3();
   if(v==="map"){ Map2.hidePick(); Map2.setBig(true); requestAnimationFrame(()=>{ renderHome(true); renderMapBar(); }); }
 }
-// 「誰去」不刪地點，只是讓符合的地點比較容易被抽中（加權），選項才不會一下子變很少
-let whoPref=[];
-function whoFlt(w){ return {avoid:!!flt.avoid, noresv:!!flt.noresv}; }
 function lastLabel(l){ return `${(WX[l.wx]||WX.sun).name.split("，")[0]}・${l.scene&&SCENES[l.scene]?SCENES[l.scene].name:"都可以"}${l.fl&&l.fl.length?`＋${l.fl.length} 個講究`:""}・${fmtReach(l.mins)}`; }
 // 「幫我決定」的插圖：一顆會輕輕擺動的指南針（取代骰子）
 function compassDoorSvg(){
@@ -993,10 +886,9 @@ function compassDoorSvg(){
 }
 function renderHome3(){
   $("#dMapIl").innerHTML=mapDoorSvg(); $("#dDiceIl").innerHTML=compassDoorSvg();
-  $("#doorLast").hidden=true;
-  const on=!origin?"設定出發點":originName().replace(/出發$/,"").replace(/^從/,"");
-  $("#hOrigin").innerHTML=`<span class="qIc">${ui("pin",26)}</span><b>${esc(on)}</b><small>出發點</small>`;
-  $("#hList").innerHTML=`<span class="qIc">${ui("ticketL",26)}</span><b>地點名單</b><small>${spots().length} 個地方</small>`;
+  const on=!origin?"新豐（還沒設定）":originName().replace(/出發$/,"").replace(/^從/,"");
+  $("#oChip").innerHTML=`${ui("pin",18)}<span>從 <b>${esc(on)}</b> 出發</span><i>▾</i>`;
+  $("#hList").innerHTML=`${ui("ticketL",24)}<b>地點名單</b><small>${spots().length} 個地方</small><i>›</i>`;
 }
 function mapDoorSvg(){
   return `<svg width="96" height="96" viewBox="0 0 96 96"><circle cx="48" cy="48" r="44" fill="#fff" stroke="${INK}" stroke-width="3"/>
@@ -1011,15 +903,34 @@ function renderMapBar(){
   $("#mbCount").innerHTML=`圈內 <b>${n}</b> 個地點`;
   $("#mbReach").value=reachM||255; $("#mbReachTxt").textContent=RC().name;
   $("#mbBack").innerHTML=`‹ 回首頁`;
-  $("#mbRand").innerHTML=`${ui("again",18,"#fff")}抽一個`;
+  $("#mbRand").innerHTML=rolling?`跳過 ›`:`${ui("again",18,"#fff")}抽一個`;
+  $("#mbRand").classList.toggle("skip",rolling);
+  renderMapFilt();
 }
-$("#doorMap").onclick=()=>{ Snd.play("pop"); mapMode=true; whoPref=[]; wxAny=[]; scene=""; dir="all"; cnty=[]; far=false; setView("map");
-  const h=$("#mapHint"); h.textContent="拖圓心的小房子＝換地方・拖圈上的圓點＝調大小"; h.hidden=false; h.classList.remove("out"); clearTimeout(h._t);
+$("#doorMap").onclick=()=>{ Snd.play("pop"); mapBackTo="home"; mapMode=true; mapFilt=false; flt={}; wxAny=[]; scene=""; dir="all"; cnty=[]; far=false; setView("map");
+  const h=$("#mapHint"); h.textContent="拖小房子＝換出發的地方・下面拉桿＝開多遠"; h.hidden=false; h.classList.remove("out"); clearTimeout(h._t);
   h._t=setTimeout(()=>{ h.classList.add("out"); setTimeout(()=>h.hidden=true,400); },4500); };
 $("#zIn").onclick=e=>{ e.stopPropagation(); Map2.zoomBy(1.8); };
 $("#zOut").onclick=e=>{ e.stopPropagation(); Map2.zoomBy(1/1.8); };
 $("#mapBackF").onclick=()=>$("#mbBack").onclick();
-$("#mbBack").onclick=()=>{ if(rolling) return; Snd.play("pop"); closeSheet&&sheetOpen()&&closeSheet(); if(pickingOrigin){ pickingOrigin=false; document.body.classList.remove("tapOrigin"); Map2.cancelTap&&Map2.cancelTap(); } setView("home"); };
+$("#mbBack").onclick=()=>{ cancelRoll(); Snd.play("pop"); closeSheet&&sheetOpen()&&closeSheet(); if(pickingOrigin){ pickingOrigin=false; document.body.classList.remove("tapOrigin"); Map2.cancelTap&&Map2.cancelTap(); } const to=mapBackTo; setView(to); if(to==="mood") renderMood(); };
+/* 地圖的「只看符合我條件的」：預設關（只看距離）；打開才套「幫我決定」的條件，而且一條條列出來、可以單獨 ✕ 掉 */
+function renderMapFilt(){
+  const el=$("#mbFilt"); if(!el) return;
+  if(!mapMode){ const c=curConds(); el.innerHTML=`<div class="mfNote">照條件抽：${condLabel({...c,mins:reachM})}</div>`; return; }
+  const chips=[];
+  if(wxAny.length){ const k=Object.keys(WX).find(k=>WX[k].any===wxAny); chips.push(["wx",(WX[k]||WX.hot).name.split("，")[0]]); }
+  if(scene && SCENES[scene]) chips.push(["sc",SCENES[scene].name]);
+  PICKY.forEach(p=>{ if(flt[p.k]) chips.push(["pk:"+p.k,p.name]); });
+  el.innerHTML=`<button class="mfSw ${mapFilt?"on":""}" id="mfSw"><i class="sw3"></i><span>只看符合我條件的</span></button>`
+    +(mapFilt?`<div class="mfTags">${chips.length?chips.map(([k,n])=>`<button class="mfTag" data-k="${k}">${n}<b>✕</b></button>`).join(""):`<span class="mfNone">${last3?"條件都拿掉了":"還沒設條件，到「幫我決定」按改條件"}</span>`}</div>`:"");
+  $("#mfSw").onclick=()=>{ if(rolling) return; mapFilt=!mapFilt; Snd.play("toggle",mapFilt);
+    if(mapFilt){ const c=curConds(); scene=c.scene; wxAny=(WX[c.wx]||WX.sun).any; flt=flOf(c.fl); } else { scene=""; wxAny=[]; flt={}; }
+    Map2.hidePick(); renderHome(true); };
+  $$("#mbFilt .mfTag").forEach(b=>b.onclick=()=>{ if(rolling) return; const k=b.dataset.k; Snd.play("pop");
+    if(k==="wx") wxAny=[]; else if(k==="sc") scene=""; else delete flt[k.slice(3)];
+    Map2.hidePick(); renderHome(true); });
+}
 const REACH_MAX=255;   // 拉到最右邊＝全台都可以
 let reachSndAt=0, reachDraw=0;
 $("#mbReach").oninput=e=>{ if(rolling) return;
@@ -1029,12 +940,14 @@ $("#mbReach").oninput=e=>{ if(rolling) return;
   // 拉桿一直動時，地圖每一格最多更新一次
   if(!reachDraw) reachDraw=requestAnimationFrame(()=>{ reachDraw=0; Map2.hidePick(); renderHome(true); });
 };
-$("#mbRand").onclick=()=>{ if(rolling) return; pick(); };
+$("#mbRand").onclick=()=>{ if(rolling){ rollSkip=true; return; } pick(); };
 
 /* 幫我決定：今天誰去 → 怎麼玩 → 開多遠 */
-function askCount(o){ const s0={scene,flt,reachIdx,reachM,dir,cnty,far,mapMode,wxAny};
-  scene=o.scene??ask.scene; wxAny=(WX[o.wx??ask.wx]||WX.sun).any; flt=flOf(o.fl??(ask.step>=2?ask.fl:[])); reachM=o.mins??0; dir="all"; cnty=[]; far=false; mapMode=false;
-  const n=candidates().length; ({scene,flt,reachIdx,reachM,dir,cnty,far,mapMode,wxAny}=s0); return n; }
+// 暫時換成某組條件算候選地點，算完還原（像 FW 先存暫存器、呼叫完再還原）
+function withConds(o,fn){ const s0={scene,flt,reachIdx,reachM,dir,cnty,far,mapMode,mapFilt,wxAny};
+  scene=o.scene??""; wxAny=o.wx?(WX[o.wx]||WX.sun).any:[]; flt=flOf(o.fl||[]); reachM=o.mins??0; dir="all"; cnty=[]; far=false; mapMode=false; mapFilt=false;
+  try{ return fn(); } finally { ({scene,flt,reachIdx,reachM,dir,cnty,far,mapMode,mapFilt,wxAny}=s0); } }
+function askCount(o){ return withConds({wx:o.wx??ask.wx, scene:o.scene??ask.scene, fl:o.fl??ask.fl, mins:o.mins??0},()=>candidates().length); }
 /* 天氣預報（Open-Meteo，免金鑰）：平日看這週六、週末看今天；一天只抓一次 */
 let wxCast=null;
 function wxTarget(){ const d=new Date(), w=d.getDay(); if(w===0||w===6) return {d,label:"今天"}; const s=new Date(d); s.setDate(d.getDate()+(6-w)); return {d:s,label:"這週六"}; }
@@ -1052,70 +965,186 @@ async function loadWx(){
   }catch(e){ return null; }
 }
 const wxSuggest=c=>!c?null: c.rain>=60?"rain": c.tmax>=31?"hot":"sun";
-function renderAsk(){
-  const st=ask.step;
-  $("#askBack").innerHTML="‹ 返回";
-  $("#askDots").innerHTML=[0,1,2,3].map(i=>`<i class="${i<=st?"on":""}" data-s="${i}"></i>`).join("");
-  $$("#askDots i").forEach(d=>d.onclick=()=>{ const s=+d.dataset.s; if(s<ask.step){ Snd.play("pop"); ask.step=s; renderAsk(); } });   // 點前面的小圓點可以回到那一題
-  let h="";
-  if(st===0){
-    $("#askQ").textContent="天氣怎麼樣？";
-    const c=wxCast, sg=wxSuggest(c);
-    h=(c?`<div class="wxCast">${c.label}預報：降雨機率 <b>${c.rain}%</b>・最高 <b>${c.tmax}°C</b></div>`:`<div class="wxCast" id="wxLoading">正在看天氣預報…</div>`)
-      +Object.entries(WX).map(([k,w])=>{ const n=askCount({wx:k}); return `<button class="big3row ${n?"":"zero"} ${sg===k?"sug":""}" data-v="${k}"><span class="ic">${ui(w.ic,44)}</span><span class="tx"><b>${w.name}</b><small>${w.sub}</small></span>${sg===k?`<em>建議</em>`:""}<i>${n} 個</i></button>`; }).join("");
-    if(!c) loadWx().then(r=>{ if(ask.step===0 && view3==="ask"){ if(r) renderAsk(); else { const el=$("#wxLoading"); if(el) el.textContent="抓不到天氣預報，自己選一下吧"; } } });
-  } else if(st===1){
-    $("#askQ").textContent="今天想怎麼玩？";
-    const rainy=ask.wx==="rain";
-    // 跟天氣對不上的玩法（0 個地點）直接不顯示，不讓上下題打架
-    h=Object.entries(SCENES).map(([k,s])=>{ const n=askCount({scene:k}); if(!n) return ""; return `<button class="tile3" data-v="${k}"><span class="ic">${ui(s.ic,52)}</span><b>${s.name}</b><small>${rainy?s.rsub:s.sub}</small><i>${n}</i></button>`; }).join("")
-      +`<button class="tile3 wide" data-v=""><span class="ic">${ui("spark",40)}</span><b>都可以</b><small>不挑玩法</small><i>${askCount({scene:""})}</i></button>`;
-  } else if(st===2){
-    $("#askQ").textContent="還要講究什麼？";
-    const now=askCount({fl:ask.fl});
-    h=`<div class="pickyHint">可以複選，不選也可以直接下一步</div>`+PICKY.filter(p=>!(p.noRain&&ask.wx==="rain")).map(p=>{
-        const on=ask.fl.includes(p.k), n=on?now:askCount({fl:[...ask.fl,p.k]});
-        return `<button class="pick3 ${on?"on":""} ${n?"":"zero"}" data-v="${p.k}"><span class="ic">${ui(p.ic,30)}</span><b>${p.name}</b><i>${on?"✓":n+" 個"}</i></button>`; }).join("")
-      +`<button class="nextBtn" data-v="__next">下一步（還有 ${now} 個地點）›</button>`;
-  } else {
-    $("#askQ").textContent="開多遠？";
-    h=DIST.map(d=>{ const n=askCount({mins:d.m}); return `<button class="distRow ${n?"":"zero"}" data-v="${d.m}"><span class="tx"><b>${d.name}</b><small>${d.sub}</small></span><i>${n} 個</i></button>`; }).join("");
-  }
-  $("#askGrid").className="askGrid s"+st;
-  $("#askGrid").innerHTML=h;
-  $$("#askGrid button").forEach(b=>b.onclick=()=>{
-    if(b.classList.contains("zero")){ Snd.play("oops"); toast("這個選項沒有地點，換一個試試"); return; }
-    Snd.play("toggle",true);
-    const v=b.dataset.v;
-    if(st===0){ ask.wx=v; ask.step=1; renderAsk(); }
-    else if(st===1){ ask.scene=v; ask.fl=ask.fl.filter(k=>!(k==="shade"&&ask.wx==="rain")); ask.step=2; renderAsk(); }
-    else if(st===2){ if(v==="__next"){ ask.step=3; renderAsk(); return; } ask.fl=ask.fl.includes(v)?ask.fl.filter(x=>x!==v):[...ask.fl,v]; renderAsk(); }
-    else { ask.mins=+v; runDecide(ask); }
-  });
+/* 幫我決定：沿用上次條件一鍵抽；要改才進「改條件」這一頁（天氣、玩法、講究、開多遠全在同一頁） */
+const DEF3={wx:"sun",scene:"",fl:[],mins:60};
+// 天氣：今天自己選過就照選的；不然有預報就照預報
+function curConds(){ const l=last3||DEF3, sg=wxSuggest(wxCast), mine=l.wxDay===ymd(new Date());
+  return {wx:mine?l.wx:(sg||l.wx), wxAuto:!mine&&!!sg, scene:l.scene||"", fl:l.fl||[], mins:l.mins??60}; }
+function condLabel(c){
+  const w=(WX[c.wx]||WX.sun).name.split("，")[0]+(c.wxAuto?"（預報）":"");
+  const sc=c.scene&&SCENES[c.scene]?SCENES[c.scene].name:"玩什麼都可以";
+  const pk=c.fl.length?"・"+PICKY.filter(p=>c.fl.includes(p.k)).map(p=>p.name).slice(0,2).join("、")+(c.fl.length>2?` 等 ${c.fl.length} 項`:""):"";
+  return `${w}・${sc}${pk}・${fmtReach(c.mins)}`;
 }
-$("#doorDice").onclick=()=>{ Snd.play("pop"); ask={step:0,wx:wxSuggest(wxCast)||"sun",scene:"",fl:[],mins:60}; setView("ask"); renderAsk(); };
-$("#askBack").onclick=()=>{ Snd.play("pop"); setView("home"); };
+function renderAsk(){
+  $("#askBack").innerHTML="‹ 返回";
+  $("#askQ").textContent="這次想怎麼玩？";
+  const c=wxCast, sg=wxSuggest(c), sec=(t,sub,h)=>`<section class="aSec"><h3>${t}${sub?`<small>${sub}</small>`:""}</h3>${h}</section>`;
+  // 跟天氣對不上的玩法（0 個地點）不顯示；選了的被藏起來就改回「都可以」
+  const scnAll=Object.entries(SCENES).filter(([k])=>askCount({scene:k,fl:[],mins:0}));
+  if(ask.scene && !scnAll.some(([k])=>k===ask.scene)) ask.scene="";
+  if(ask.scene && SCENES[ask.scene].more) ask.more=true;
+  const hasMore=scnAll.some(([,o])=>o.more), scn=scnAll.filter(([,o])=>ask.more||!o.more);
+  const pk=PICKY.filter(p=>!(p.noRain&&ask.wx==="rain"));
+  ask.fl=ask.fl.filter(k=>pk.some(p=>p.k===k));
+  const n=askCount({fl:ask.fl,mins:ask.mins});
+  let h=sec("天氣", c?`${c.label}預報：降雨 ${c.rain}%・最高 ${c.tmax}°C`:"",
+      `<div class="aRow3">${Object.entries(WX).map(([k,w])=>`<button class="aOpt wx ${ask.wx===k?"on":""}" data-g="wx" data-v="${k}">${ui(w.ic,30)}<b>${w.name.split("，")[0]}</b>${sg===k?`<em>預報</em>`:""}</button>`).join("")}</div>`)
+    +sec("想怎麼玩","",`<div class="aGrid">${scn.map(([k,o])=>`<button class="aOpt sc ${ask.scene===k?"on":""}" data-g="sc" data-v="${k}">${ui(o.ic,34)}<b>${o.name}</b></button>`).join("")}<button class="aOpt sc ${!ask.scene?"on":""}" data-g="sc" data-v="">${ui("spark",34)}<b>都可以</b></button>${hasMore&&!ask.more?`<button class="aOpt sc moreT" data-g="more" data-v="">${ui("plusc",30)}<b>更多</b></button>`:""}</div>`)
+    +sec("還要講究什麼","可以複選，不選也可以",`<div class="aGrid2">${pk.map(p=>{ const on=ask.fl.includes(p.k), z=!on&&!askCount({fl:[...ask.fl,p.k],mins:ask.mins});
+        return `<button class="aOpt pk ${on?"on":""} ${z?"zero":""}" data-g="pk" data-v="${p.k}">${ui(p.ic,24)}<b>${p.name}</b></button>`; }).join("")}</div>`)
+    +sec("開多遠","",`<div class="aGrid4">${DIST.map(d=>`<button class="aOpt ds ${ask.mins===d.m?"on":""}" data-g="ds" data-v="${d.m}"><b>${d.name.replace(" 分鐘內","分").replace(" 小時內","小時").replace("多遠都可以","全台")}</b></button>`).join("")}</div>`);
+  h+=`<div class="askGoWrap"><button class="askGo ${n?"":"zero"}" id="askGo">${n?(askBackTo==="mood"?`${ui("check",22,"#fff")}好了，看三種玩法`:`${ui("again",22,"#fff")}抽一個`):"沒有符合的地點，放寬一點條件"}</button></div>`;
+  $("#askGrid").className="askGrid one";
+  $("#askGrid").innerHTML=h;
+  $$("#askGrid .aOpt").forEach(b=>b.onclick=()=>{
+    const g=b.dataset.g, v=b.dataset.v;
+    if(b.classList.contains("zero")){ Snd.play("oops"); toast("加了這個就沒有地點了"); return; }
+    Snd.play("toggle",true);
+    if(g==="more"){ ask.more=true; }
+    else if(g==="wx"){ ask.wx=v; ask.wxDay=ymd(new Date()); }
+    else if(g==="sc") ask.scene=v;
+    else if(g==="pk") ask.fl=ask.fl.includes(v)?ask.fl.filter(x=>x!==v):[...ask.fl,v];
+    else ask.mins=+v;
+    const y=window.scrollY; renderAsk(); window.scrollTo(0,y);
+  });
+  $("#askGo").onclick=()=>{
+    if(!askCount({fl:ask.fl,mins:ask.mins})){ Snd.play("oops"); toast("沒有符合的地點，開遠一點或少講究一點"); return; }
+    Snd.play("pop");
+    last3={wx:ask.wx,scene:ask.scene,fl:ask.fl,mins:ask.mins}; if(ask.wxDay) last3.wxDay=ask.wxDay; store.set("wd_last3",last3);
+    if(askBackTo==="mood"){ moodPick={}; setView("mood"); renderMood(); return; }
+    runDecide(last3);
+  };
+}
+function openAsk(){ askBackTo=view3==="mood"?"mood":"home"; const c=curConds(); ask={step:0,wx:c.wx,scene:c.scene,fl:[...c.fl],mins:c.mins}; if(last3&&last3.wxDay===ymd(new Date())) ask.wxDay=last3.wxDay; setView("ask"); renderAsk();
+  if(!wxCast) loadWx().then(r=>{ if(r && view3==="ask"){ if(!ask.wxDay) ask.wx=wxSuggest(r)||ask.wx; renderAsk(); } }); }
+$("#askBack").onclick=()=>{ Snd.play("pop"); setView(askBackTo||"home"); };
+let askBackTo="home", mapBackTo="home";
 async function runDecide(a){
-  mapMode=false; scene=a.scene; whoPref=[]; wxAny=(WX[a.wx]||WX.sun).any; flt=flOf(a.fl); reachM=a.mins; dir="all"; cnty=[]; far=false;
-  store.set("wd_scene",scene); store.set("wd_reachM",reachM);
-  last3={wx:a.wx,scene:a.scene,fl:a.fl||[],mins:a.mins}; store.set("wd_last3",last3); store.set("wd_flt",flt);
-  setView("map");
-  await sleep(450);
+  mapBackTo=(view3==="mood"||view3==="ask")?"mood":"home";
+  mapMode=false; mapFilt=false; scene=a.scene; wxAny=(WX[a.wx]||WX.sun).any; flt=flOf(a.fl); reachM=a.mins; dir="all"; cnty=[]; far=false;
+  store.set("wd_scene",scene); store.set("wd_reachM",reachM); store.set("wd_flt",flt);
+  setView("map"); renderMapFilt();
+  const t=++rollTok; await sleep(450);
+  if(t!==rollTok || view3!=="map") return;
   pick();
 }
-$("#doorLast").onclick=()=>{ if(!last3) return; Snd.play("pop"); runDecide(last3); };
-$("#hOrigin").onclick=()=>{ Snd.play("pop"); showOrigin(); };
-$("#hSet").onclick=()=>{ Snd.play("pop"); showSettings3(); };
-function showSettings3(){
-  const row=(k,ic,l,sub)=>`<button class="set3 ${flt[k]?"on":""}" data-k="${k}">${ui(ic,26)}<span><b>${l}</b><small>${sub}</small></span><i class="sw3"></i></button>`;
-  openSheet(`<div class="sheetBody form"><h2>家庭設定</h2><div class="note2">設定一次，之後每次挑都會套用</div>
-    <div style="display:grid;gap:10px;margin-top:12px">
-      ${row("noresv","calendar","不要需預約的","臨時起意，進得去最重要")}
-      ${row("avoid","clock","避開 30 天內去過的","每次都去新地方")}
-      <button class="set3" id="s3Origin">${ui("pin",26)}<span><b>出發點</b><small>${esc(originName())}</small></span><i>›</i></button>
-    </div></div>`);
-  $$(".set3[data-k]").forEach(b=>b.onclick=()=>{ const k=b.dataset.k; flt[k]=!flt[k]; store.set("wd_flt",flt); b.classList.toggle("on",flt[k]); Snd.play("toggle",flt[k]); });
-  $("#s3Origin").onclick=()=>{ closeSheet(); setTimeout(showOrigin,250); };
+$("#oChip").onclick=()=>{ Snd.play("pop"); showOrigin(); };
+$("#hSettings").onclick=()=>{ Snd.play("pop"); showSettings(); };
+// 聲音：一顆鈕同時管背景音樂和音效（要分開關到「設定」）
+function paintSndBtns(){ const b=$("#sndBtn"); if(!b) return; const on=Snd.sfxOn||Snd.bgmOn; b.innerHTML=ui("speaker",20); b.classList.toggle("off",!on); b.setAttribute("aria-label",on?"關掉聲音":"打開聲音"); }
+$("#sndBtn").onclick=()=>{ const on=Snd.sfxOn||Snd.bgmOn;
+  if(on){ Snd.play("toggle",false); Snd.setBgm(false); Snd.setSfx(false); toast("聲音 關"); }
+  else { Snd.setSfx(true); Snd.setBgm(true); Snd.play("toggle",true); toast("聲音 開（背景音樂可以在設定裡分開關）"); }
+  paintSndBtns(); };
+
+/* ===== 幫我決定：三張「氣氛卡」——前一晚沒有明確條件，先看三種週末怎麼過，各給 3 個地點比較 =====
+   卡片依天氣換；距離、講究沿用條件；去過的排後面、比較少出現 */
+const MOODS={
+  sun:[
+    {k:"run", name:"放電草地",   line:"讓她跑到累，大人在旁邊坐著看", ic:"grass",    bg:"#E3F3EA", any:["草","滑","沙"]},
+    {k:"slow",name:"慢慢走走",   line:"推車、阿公阿嬤都好走，累了有得吃", ic:"stroller", bg:"#FFF0DC", all:["走"], pref:["吃","蔭"]},
+    {k:"see", name:"看看新東西", line:"摸動物、看火車、逛工廠，有東西可以看", ic:"bunny", bg:"#E7EDFA", any:["動","車","工","手","機"]},
+  ],
+  hot:[
+    {k:"water",name:"玩水消暑",   line:"戲水池、溪邊，玩完就回家", ic:"water",   bg:"#E2F1FA", any:["水"]},
+    {k:"shade",name:"樹蔭慢慢走", line:"大樹下散步，不怕曬",       ic:"tree",    bg:"#E3F3EA", any:["蔭"]},
+    {k:"cool", name:"室內吹冷氣", line:"館內玩一整天，不用曬太陽", ic:"factory", bg:"#FFF0DC", all:["雨"]},
+  ],
+  rain:[
+    {k:"irun", name:"室內放電",   line:"下雨也能跑、能溜滑梯",     ic:"slide", bg:"#E3F3EA", all:["雨"], any:["草","滑","沙","水"]},
+    {k:"isee", name:"室內看東西", line:"動物、火車、工廠，都有屋頂", ic:"train", bg:"#E7EDFA", all:["雨"], any:["動","車","工","手","機"]},
+    {k:"islow",name:"室內慢慢逛", line:"推車好走，逛累了有得吃",     ic:"bowl",  bg:"#FFF0DC", all:["雨","走"]},
+  ],
+};
+const MOOD_DIST=[[30,"30分"],[60,"1小時"],[90,"1.5小時"],[120,"2小時"],[0,"全台"]];
+let moodPick={}, moodKey="";
+const hasTags=(s,m)=>(!m.all||m.all.every(c=>s.tags.includes(c))) && (!m.any||m.any.some(c=>s.tags.includes(c)));
+function moodPool(m,c){ return withConds({fl:c.fl,mins:c.mins},()=>candidates()).filter(s=>hasTags(s,m)); }
+// 抽 3 個：沒去過的、有介紹的、符合加分標籤的比較容易出現
+function sample3(pool,m,avoid=[]){
+  let p=pool.filter(s=>!avoid.includes(s.id)); if(p.length<3) p=pool.slice();
+  const w=s=>(visitedRecently(s.id)?.2:1)*((typeof DETAIL!=="undefined"&&DETAIL[s.name])?1.5:1)*(1+(m.pref||[]).filter(c=>s.tags.includes(c)).length*.5);
+  const out=[]; while(out.length<3 && p.length){ const ws=p.map(w), t=ws.reduce((a,b)=>a+b,0); let r=Math.random()*t, i=0; while(i<p.length-1 && (r-=ws[i])>0) i++; out.push(p[i]); p.splice(i,1); }
+  return out.sort((a,b)=>a.min-b.min).map(s=>s.id);
+}
+function openMood(){ moodPick={}; setView("mood"); renderMood();
+  if(!wxCast) loadWx().then(r=>{ if(r && view3==="mood"){ moodPick={}; renderMood(); } }); }
+function renderMood(){
+  const c=curConds(), key=c.wx+"|"+c.mins+"|"+c.fl.join(","), list=MOODS[c.wx]||MOODS.sun, byId=Object.fromEntries(spots().map(s=>[s.id,s]));
+  if(key!==moodKey){ moodPick={}; moodKey=key; }
+  const w=wxCast, sg=wxSuggest(w);
+  $("#moodHead").innerHTML=`<button class="askBack" id="moodBack">‹ 返回</button>`;
+  $("#moodQ").textContent=`${w?w.label:"這週末"}想怎麼過？`;
+  $("#moodBar").innerHTML=`<div class="mRow">${Object.entries(WX).map(([k,x])=>`<button class="mChip ${c.wx===k?"on":""}" data-wx="${k}">${ui(x.ic,18)}${x.name.split("，")[0]}${sg===k?`<em>預報</em>`:""}</button>`).join("")}</div>
+    <div class="mRow">${MOOD_DIST.map(([m,n])=>`<button class="mChip ${c.mins===m?"on":""}" data-m="${m}">${n}</button>`).join("")}</div>
+    ${w?`<div class="mCast">${w.label}預報：降雨 ${w.rain}%・最高 ${w.tmax}°C</div>`:""}`;
+  $("#moodCards").innerHTML=list.map(m=>{
+    const pool=moodPool(m,c);
+    if(!moodPick[m.k] || moodPick[m.k].some(id=>!byId[id])) moodPick[m.k]=sample3(pool,m);
+    const ss=moodPick[m.k].map(id=>byId[id]).filter(Boolean);
+    return `<article class="mCard" style="--mbg:${m.bg}">
+      <div class="mTop"><span class="mIc">${ui(m.ic,44)}</span><div><b>${m.name}</b><small>${m.line}</small></div></div>
+      <div class="mList">${ss.length?ss.map(s=>`<button class="mSpot ${visitedRecently(s.id)?"seen":""}" data-id="${esc(s.id)}">
+          <span class="mMin">${s.min}<small>分</small></span><span class="mTx"><b>${esc(s.name)}</b><small>${esc(s.area)}${s.tags.includes("約")?"・要預約":""}${visitedRecently(s.id)?"・最近去過":""}</small></span><i>›</i></button>`).join("")
+        :`<div class="mEmpty">這個距離內沒有，開遠一點試試</div>`}</div>
+      ${pool.length>3?`<button class="mAgain" data-k="${m.k}">${ui("again",16)}換一組<small>共 ${pool.length} 個</small></button>`:""}
+    </article>`; }).join("");
+  $("#moodDots").innerHTML=list.map((_,i)=>`<i class="${i?"":"on"}"></i>`).join("");
+  $("#moodFoot").innerHTML=`<button class="mQuick" id="mQuick">${ui("compass",20)}直接幫我抽一個</button>
+    <button class="condBtn" id="condBtn"><span class="cl">${condLabel(c)}</span><span class="ce">${ui("pen",16)}改條件</span></button>`;
+  $("#moodBack").onclick=()=>{ Snd.play("pop"); setView("home"); };
+  $$("#moodBar [data-wx]").forEach(b=>b.onclick=()=>{ Snd.play("toggle",true); last3={...(last3||DEF3),wx:b.dataset.wx,wxDay:ymd(new Date())}; store.set("wd_last3",last3); renderMood(); });
+  $$("#moodBar [data-m]").forEach(b=>b.onclick=()=>{ Snd.play("toggle",true); last3={...(last3||DEF3),mins:+b.dataset.m}; store.set("wd_last3",last3); renderMood(); });
+  $$("#moodCards .mSpot").forEach(b=>b.onclick=()=>{ Snd.play("pop"); const s=byId[b.dataset.id]; if(s) showResult(s,{fromMood:true}); });
+  $$("#moodCards .mAgain").forEach(b=>b.onclick=()=>{ Snd.play("blip",2); const m=list.find(x=>x.k===b.dataset.k); moodPick[m.k]=sample3(moodPool(m,c),m,moodPick[m.k]); const x=$("#moodCards").scrollLeft; renderMood(); $("#moodCards").scrollLeft=x; });
+  $("#mQuick").onclick=()=>{ Snd.play("pop"); runDecide(curConds()); };
+  $("#condBtn").onclick=()=>{ Snd.play("pop"); openAsk(); };
+  const sc=$("#moodCards"); sc.onscroll=()=>{ const i=Math.round(sc.scrollLeft/Math.max(1,sc.firstElementChild.offsetWidth+12)); $$("#moodDots i").forEach((d,j)=>d.classList.toggle("on",i===j)); };
+}
+$("#doorDice").onclick=()=>{ Snd.play("pop"); openMood(); };
+
+/* ===== 排成行程：幾點出門、幾點到、做什麼、吃什麼、要不要預約，可以直接傳給家人 ===== */
+let planStart=store.get("wd_planStart","09:00");
+function addMin(hm,m){ const [h,mi]=hm.split(":").map(Number), t=h*60+mi+m; return `${String(Math.floor(t/60)%24).padStart(2,"0")}:${String(t%60).padStart(2,"0")}`; }
+const firstSent=(t,n=48)=>{ if(!t) return ""; const x=t.split(/[。！]/)[0]; return x.length>n?x.slice(0,n)+"…":x; };
+function planInfo(s){
+  const d=(typeof DETAIL!=="undefined"&&DETAIL[s.name])||null, w=wxCast;
+  const day=w?w.label:wxTarget().label, from=!origin?"新豐":originName().replace(/^從/,"").replace(/出發$/,"");
+  return {day,from,
+    eat: s.tags.includes("吃")?"附近有得吃":"附近吃的比較少，記得帶點心和水",
+    resv: s.tags.includes("約")?"要先預約（出發前記得訂）":"",
+    todo: d?firstSent(d.do,60):(s.note||""), tip: d&&d.tip?firstSent(d.tip,60):"",
+    wx: w?`降雨 ${w.rain}%・最高 ${w.tmax}°C`:"",
+    link: d&&d.posts&&d.posts[0]?d.posts[0][1]:(d&&d.site)||""};
+}
+function planText(s){ const p=planInfo(s), arr=addMin(planStart,s.min);
+  return [`【${p.day}出遊】${s.name}（${s.area}）`,
+    `🚗 ${planStart} 從${p.from}出發，約 ${arr} 到（車程約 ${s.min} 分）`,
+    p.todo&&`🎈 可以做：${p.todo}`, `🍱 ${p.eat}`, p.resv&&`📌 ${p.resv}`, p.tip&&`💡 ${p.tip}`, p.wx&&`☀️ 預報：${p.wx}`,
+    `🗺️ 導航：${mapUrl(s)}`, p.link&&`📖 介紹：${p.link}`].filter(Boolean).join("\n"); }
+function showPlan(s){
+  const paint=()=>{ const p=planInfo(s), arr=addMin(planStart,s.min);
+    $("#planBody").innerHTML=`<div class="plStart">${["08:00","08:30","09:00","09:30","10:00","13:30"].map(t=>`<button class="mChip ${t===planStart?"on":""}" data-t="${t}">${t}</button>`).join("")}</div>
+      <ol class="plLine">
+        <li><time>${planStart}</time><div><b>從${esc(p.from)}出發</b><small>車程約 ${s.min} 分鐘（估計）</small></div></li>
+        <li><time>${arr}</time><div><b>到 ${esc(s.name)}</b>${p.todo?`<small>${esc(p.todo)}</small>`:""}</div></li>
+        <li class="info"><time>${ui("bowl",18)}</time><div><small>${p.eat}</small></div></li>
+        ${p.resv?`<li class="info warn"><time>${ui("calendar",18)}</time><div><small>${p.resv}</small></div></li>`:""}
+        ${p.tip?`<li class="info"><time>${ui("spark",18)}</time><div><small>${esc(p.tip)}</small></div></li>`:""}
+        ${p.wx?`<li class="info"><time>${ui("umbrella",18)}</time><div><small>${p.day}預報：${p.wx}</small></div></li>`:""}
+      </ol>`;
+    $$("#planBody [data-t]").forEach(b=>b.onclick=()=>{ planStart=b.dataset.t; store.set("wd_planStart",planStart); Snd.play("toggle",true); paint(); });
+  };
+  openSheet(`<div class="sheetBody form"><h2>${esc(planInfo(s).day)}的行程</h2><div class="note2">幾點出門？</div><div id="planBody"></div>
+    <div class="plActs"><button class="btn yellow wide big3" id="plShare">${ui("nav",22,"#fff")}傳給家人</button>
+    <button class="btn wide" id="plBack">‹ 回到介紹</button></div></div>`);
+  paint();
+  $("#plShare").onclick=async()=>{ const t=planText(s);
+    try{ if(navigator.share){ await navigator.share({text:t}); return; } }catch(e){ if(e&&e.name==="AbortError") return; }
+    try{ await navigator.clipboard.writeText(t); toast("行程複製好了，貼到 LINE 就可以"); Snd.play("tada"); }
+    catch(e){ toast("這支手機不能複製，請長按文字自己複製"); } };
+  $("#plBack").onclick=()=>{ Snd.play("pop"); showResult(s,{fromMood:true}); };
 }
 
 /* ===== 首次繪製 ===== */
@@ -1124,19 +1153,11 @@ function showSettings3(){
   $("#greet").textContent = (wd===0||wd===6) ? (h<12?"週末早安！今天開多遠？":"週末午後，出門走走吧") : (h<17?"先挑好，假日直接出發":"下班了～找個近的走走");
 })();
 $("#cl1").innerHTML=cloudSvg(90); $("#cl2").innerHTML=cloudSvg(60);
-$("#hReach").innerHTML=ui("car",20)+"去哪裡玩";
-$("#hScene").insertAdjacentHTML("afterbegin",ui("map",20)+"今天想怎麼玩？");
-$("#hCond").innerHTML=ui("check",20)+"講究一下";
 renderOriginTag();
-$("#goBtn").innerHTML=`<svg viewBox="0 0 110 80">${carSvg("happy")}</svg>幫我挑一個！`;
-$("#rndDie").innerHTML=dieSvg(Math.min(6,reachIdx+1));
 $("#searchIc").innerHTML=ui("search",20);
 $("#addBtn").innerHTML=ui("plus",28);
-const NAV=[["roll","map","挑地點"],["list","ticketL","名單"],["trail","foot","足跡"]];
-$$("#nav button").forEach((b,i)=>b.innerHTML=ui(NAV[i][1],24)+NAV[i][2]);
-paintSndBtns(); renderReach(); renderDir(); renderCnty(); renderScenes(); renderChips(); renderPool(); Map2.refresh(false);
+paintSndBtns(); Map2.refresh(false);
 setView("home");
-$("#footCount").textContent=`口袋名單 ${spots().length} 個地點`;
 
 /* ===== 開機畫面：天空 → 台灣浮出來 → 從家裡一圈圈擴散 → 字一個個跳出 → 標題飛到首頁（FLIP） ===== */
 (function(){
@@ -1163,4 +1184,4 @@ $("#footCount").textContent=`口袋名單 ${spots().length} 個地點`;
   fontsOk.then(()=>{ const wait=Math.max(0,2200-(performance.now()-t0)); setTimeout(exit,wait); });
   setTimeout(exit,3500);   // 保險：最多 3.5 秒
 })();
-splashDone.then(()=>setTimeout(()=>{ loadWx(); if(!origin){ Van.say("我先找找你在哪～",2400); locate(); } else Van.say("今天想開多遠？",1800); },900));
+splashDone.then(()=>setTimeout(()=>{ loadWx().then(r=>{ if(r && view3==="home") renderHome3(); }); if(!origin){ Van.say("我先找找你在哪～",2400); locate(); } else Van.say("今天想開多遠？",1800); },900));

@@ -15,25 +15,34 @@
       <div class="topbar">
         <button class="vanBtn" id="vanBtn" aria-label="叭叭車"><svg viewBox="0 0 110 80"><g class="carBody" id="van"></g></svg></button>
         <div class="ttl"><h1><span id="h1t">Elsewhere</span></h1><div class="sub" id="greet" hidden></div></div>
-        <div class="snd"><button id="bgmBtn" aria-label="背景音樂"></button><button id="sfxBtn" aria-label="音效"></button></div>
+        <div class="snd"><button id="sndBtn" aria-label="聲音"></button><span hidden><button id="bgmBtn"></button><button id="sfxBtn"></button></span></div>
       </div>
     </div>
     <div class="bubble" id="bubble"></div>
 
-    <!-- v3：首頁兩扇大門 -->
+    <!-- 首頁：出發點膠囊 → 兩張大卡 → 條件 → 地點名單 -->
     <div class="homeView" id="homeView">
+      <button class="oChip" id="oChip"></button>
       <button class="door dMap" id="doorMap"><span class="dIl" id="dMapIl"></span><b>看地圖自己挑</b><small>放大地圖，點想去的地方</small></button>
-      <button class="door dDice" id="doorDice"><span class="dIl" id="dDiceIl"></span><b>幫我決定</b><small>回答幾個問題，馬上抽一個</small></button>
-      <button class="again3" id="doorLast" hidden></button>
-      <div class="homeQuick"><button class="qBtn" id="hOrigin"></button><button class="qBtn" id="hList"></button></div>
-      <div hidden><button id="hSet"></button><button id="hTrail"></button></div>
-      <div class="homeVer"><button class="ver" id="verBtn"></button></div>
+      <button class="door dDice" id="doorDice"><span class="dIl" id="dDiceIl"></span><b>幫我決定</b><small>看三種週末怎麼過，挑一個</small></button>
+            <button class="listRow" id="hList"></button>
+      <div class="homeFoot2"><button id="hSettings">設定</button><span>・</span><button class="ver" id="verBtn"></button></div>
     </div>
-    <!-- v3：幫我決定（一頁一題） -->
+    <!-- 幫我決定：改條件（一頁） -->
     <div class="askView" id="askView" hidden>
-      <div class="askHead"><button class="askBack" id="askBack"></button><div class="askDots" id="askDots"></div></div>
+      <div class="askHead"><button class="askBack" id="askBack"></button></div>
       <h2 class="askQ" id="askQ"></h2>
       <div class="askGrid" id="askGrid"></div>
+    </div>
+
+    <!-- 幫我決定：三張氣氛卡 -->
+    <div class="moodView" id="moodView" hidden>
+      <div class="askHead" id="moodHead"></div>
+      <h2 class="askQ" id="moodQ"></h2>
+      <div class="moodBar" id="moodBar"></div>
+      <div class="moodCards" id="moodCards"></div>
+      <div class="moodDots" id="moodDots"></div>
+      <div class="moodFoot" id="moodFoot"></div>
     </div>
 
     <div class="mapCard" id="mapCard">
@@ -63,8 +72,6 @@
           <g id="mapVan" style="display:none"></g>
         </g>
       </svg>
-      <div class="tag" id="fromTag"></div>
-      <div class="tag reachTag" id="reachTag"></div>
       <button class="zoomBtn" id="zoomBtn" aria-label="放大地圖"></button>
       <button class="dotInfo" id="dotInfo" hidden></button>
       <div class="mapHint" id="mapHint" hidden>兩指放大・點地點看介紹・點縣市拉近</div>
@@ -74,33 +81,8 @@
     <!-- v3：地圖模式下面的控制列 -->
     <div class="mapBar" id="mapBar" hidden>
       <div class="mbTop"><button class="mbBack" id="mbBack"></button><span class="mbCount" id="mbCount"></span><button class="mbRand" id="mbRand"></button></div>
+      <div class="mbFilt" id="mbFilt"></div>
       <div class="mbSlide"><span class="mbLab">開多遠</span><input type="range" id="mbReach" min="15" max="255" step="5"><b id="mbReachTxt"></b></div>
-    </div>
-
-    <div id="legacy" hidden>
-    <div class="panel">
-      <div class="sec">
-        <h3 id="hReach"></h3>
-        <div class="reachRow"><div class="seg" id="reachSeg"></div><button class="rndBtn" id="rndBtn" aria-label="隨機決定開多遠"><svg viewBox="0 0 120 120" id="rndDie"></svg></button></div>
-        <div class="seg dirSeg" id="dirSeg"></div>
-        <button class="cntyBtn" id="cntyBtn"></button>
-        <div class="cntyBox" id="cntyBox" hidden></div>
-      </div>
-      <div class="sec">
-        <h3 id="hScene"><small>選一個，或都不選</small></h3>
-        <div class="scenes" id="scenes"></div>
-      </div>
-      <div class="sec">
-        <h3 id="hCond"></h3>
-        <div class="condSum" id="chips"></div>
-      </div>
-    </div>
-
-    <div class="poolList" id="poolList" hidden></div>
-    <div class="goRow">
-      <button class="pool" id="poolInfo"></button>
-      <button class="goBtn" id="goBtn"></button>
-    </div>
     </div>
 
     <footer class="pad">車程是依出發點估計的大約時間，出發前看一下導航<br>地圖資料：內政部國土測繪中心（政府資料開放授權）<br>Copyright © 2026 大樹 · <span class="footVer"></span></footer>
@@ -118,21 +100,7 @@
     <button class="fab" id="addBtn" aria-label="新增地點"></button>
   </section>
 
-  <!-- ===== 足跡頁 ===== -->
-  <section id="tabTrail" hidden>
-    <div class="pageHead"><button class="pgBack">‹ 回首頁</button><h2 id="trailTitle"></h2></div>
-    <div class="stats" id="stats"></div>
-    <div class="trail" id="trail"></div>
-    <div class="settings" id="settings"></div>
-    <footer class="pad">Copyright © 2026 大樹 · <span class="footVer"></span><br><span id="footCount"></span></footer>
-  </section>
 </div>
-
-<nav class="nav" id="nav">
-  <button data-tab="roll" class="on"></button>
-  <button data-tab="list"></button>
-  <button data-tab="trail"></button>
-</nav>
 
 <div id="overlay"><div class="sheet" id="sheet" role="dialog"></div></div>
 <div id="confetti"></div>
