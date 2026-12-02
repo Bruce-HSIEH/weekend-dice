@@ -1072,7 +1072,7 @@ function confetti(){
 /* ===== 資料匯出／匯入（換網址、換手機搬家用） =====
    localStorage 依網址分開存（像每塊板子各有一顆 EEPROM），換網址就讀不到舊資料，
    所以把要搬的 key 打包成一段代碼：WD1: + base64(JSON)。 */
-const SYNC_KEYS=["wd_data","wd_hist","wd_mode","wd_flt","wd_sfx","wd_bgm"];
+const SYNC_KEYS=["wd_data","wd_hist","wd_mode","wd_flt","wd_sfx","wd_bgm","wd_notes","wd_favs","wd_last3"];
 const b64e=str=>btoa(unescape(encodeURIComponent(str)));
 const b64d=str=>decodeURIComponent(escape(atob(str)));
 function makeExportCode(){
@@ -1138,6 +1138,10 @@ function applyImport(d){
   }
   if(d.wd_mode!==undefined){ mode=+d.wd_mode||0; store.set("wd_mode",mode); }
   if(d.wd_flt) { flt=Object.assign({rain:false,easy:false,free:false,food:false,avoid:false},d.wd_flt); store.set("wd_flt",flt); }
+  // 心得、收藏：合併，不蓋掉這支手機原本的
+  if(d.wd_notes && typeof d.wd_notes==="object"){ Object.entries(d.wd_notes).forEach(([k,v])=>{ if(v && (!notes[k] || (v.d||0)>(notes[k].d||0))) notes[k]=v; }); store.set("wd_notes",notes); }
+  if(Array.isArray(d.wd_favs)){ favs=[...new Set([...favs,...d.wd_favs])]; store.set("wd_favs",favs); }
+  if(d.wd_last3 && typeof d.wd_last3==="object" && !last3){ last3=d.wd_last3; store.set("wd_last3",last3); }
   if(typeof d.wd_sfx==="boolean") Snd.setSfx(d.wd_sfx);
   if(typeof d.wd_bgm==="boolean" && d.wd_bgm!==Snd.bgmOn) Snd.setBgm(d.wd_bgm);
   paintSndBtns(); renderAll(); Snd.play("tada"); confetti(); toast("匯入完成！");

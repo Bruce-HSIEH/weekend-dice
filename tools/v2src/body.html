@@ -47,6 +47,7 @@
 
     <div class="mapCard" id="mapCard">
       <button class="mapBackF" id="mapBackF" hidden aria-label="回首頁">‹ 返回</button>
+      <button class="tmpO" id="tmpO" hidden></button>
       <div class="zoomPM" id="zoomPM" hidden><button id="zIn" aria-label="放大">＋</button><button id="zOut" aria-label="縮小">－</button></div>
       <svg id="map" xmlns="http://www.w3.org/2000/svg">
         <defs>
@@ -55,7 +56,7 @@
           <!-- 遮罩：擴散圓（和方向扇形）以外的地方蓋一層淡白色 -->
           <mask id="litMask" maskUnits="userSpaceOnUse" x="-3000" y="-3000" width="7000" height="7000">
             <rect x="-3000" y="-3000" width="7000" height="7000" fill="#fff"/>
-            <g id="maskG"><circle id="maskCirc" fill="#000"/></g>
+            <g id="maskG"><circle id="maskCirc" fill="#000"/><circle id="maskIn" fill="#fff" r="0"/></g>
           </mask>
         </defs>
         <g id="cam">
@@ -64,6 +65,7 @@
           <path id="dimmer" fill="#F4F8FB" fill-opacity=".7" mask="url(#litMask)"/>
           <path id="landStroke" fill="none" stroke="#2B3A55" stroke-width="3.2" stroke-linejoin="round"/>
           <circle id="rippleRing" fill="none" stroke="#FF7A59"/>
+          <circle id="innerRing" fill="none" stroke="#FF7A59" r="0" opacity=".7"/>
           <g id="dots"></g>
           <g id="names" style="display:none"></g>
           <g id="labels"></g>

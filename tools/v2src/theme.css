@@ -563,3 +563,47 @@ body.mapFull #toast{bottom:calc(env(safe-area-inset-bottom) + 210px)!important}
 .pc .acts #planBtn{font-size:17px!important;padding:12px!important}
 .oChip b{color:var(--ink)!important}
 .mapCard .reachTag b,.distRow i{color:var(--ink)}
+.mfHead{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.mfEdit{flex:none;display:inline-flex;align-items:center;gap:4px;border:none;background:#FFF3E2;color:#B4643F;border-radius:999px;padding:6px 12px;font-size:14px}
+
+/* ================= v3.4：心得、收藏、查營業、行程回程、週六週日、暫時出發點 ================= */
+.pc h2{display:flex;align-items:center;gap:8px}
+.favBtn{flex:none;margin-left:auto;width:44px;height:44px;border:none;border-radius:50%;background:#fff;box-shadow:var(--soft);display:grid;place-items:center;padding:0}
+.favBtn.on{background:#FFF4D1}
+.favBtn:active{transform:scale(.9)}
+.myNote{display:flex;align-items:center;gap:8px;margin:6px 0 2px;padding:8px 12px;border-radius:12px;background:#FFF4D1;font-size:15px;color:var(--ink)}
+.hoursLink{display:flex;align-items:center;justify-content:center;gap:6px;margin:12px 0 0;padding:10px;border-radius:14px;background:#F2F6F9;color:var(--ink);font-size:15px;text-decoration:none}
+.noteBox{margin:14px 0 4px;padding:12px;border:1px dashed var(--line2);border-radius:16px}
+.noteBox b{font-weight:400;font-size:16px}
+.noteBox small{display:block;font-size:12px;color:var(--ink2);margin:2px 0 8px}
+.rateRow{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.rateBtn{display:flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--line2);background:#fff;border-radius:14px;padding:10px;font-size:15px;color:var(--ink)}
+.rateBtn.on{background:#DDF1EC;border-color:var(--pri)}
+.rateBtn:active{transform:scale(.96)}
+.noteIn{width:100%;box-sizing:border-box;margin-top:8px;padding:10px 12px;border:1px solid var(--line2);border-radius:12px;font-size:16px;font-family:inherit;color:var(--ink);background:#fff}
+.plStay{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.plStay .mChip{padding:6px 12px;font-size:14px}
+.moodBar .mRow:first-child{align-items:center}
+.moodBar .mCast{margin-left:4px;white-space:nowrap}
+.mChip.day{padding:7px 14px}
+.mTx small svg{vertical-align:-2px}
+.tmpO{position:absolute;left:50%;top:calc(env(safe-area-inset-top) + 18px);transform:translateX(-50%);z-index:6;display:flex;align-items:center;gap:6px;border:none;border-radius:999px;background:#fff;box-shadow:0 4px 16px rgba(43,58,85,.18);padding:9px 14px;font-size:14px;color:var(--ink);white-space:nowrap;max-width:calc(100% - 230px)}
+.tmpO b{font-weight:400;color:#B4643F;margin-left:4px}
+.tmpO[hidden],body:not(.mapFull) .tmpO{display:none!important}
+.tmpO{top:calc(env(safe-area-inset-top) + 84px)!important;max-width:calc(100% - 40px)!important}
+.tmpO b{border-left:1px solid var(--line2);padding-left:8px}
+.mChip.day.more{color:var(--ink2)}
+.mChip.day.more.on2{background:#EEF1F4}
+.mRow.dayAll{flex-wrap:wrap;overflow:visible}
+.mRow.dayAll .mChip{padding:6px 11px;font-size:14px}
+.moodBar .mRow:first-child .mChip.day{padding:7px 12px}
+
+/* ================= v3.4：距離分段複選 ================= */
+.bandRow{display:flex;flex-wrap:wrap;gap:8px}
+.bandRow .mChip.band{padding:7px 12px;font-size:14px}
+.bandRow .aOpt.ds{flex:1 1 calc(33% - 8px);min-height:46px;padding:8px 4px}
+.bandRow .aOpt.ds b{font-size:14px}
+.bandNow{display:flex;align-items:center;gap:6px;margin-top:6px;font-size:13px;color:var(--ink2)}
+.bandNow b{font-weight:400;color:var(--ink)}
+#innerRing{pointer-events:none}
+.bandRow .mChip.band b{font-weight:400}
